@@ -3203,6 +3203,25 @@ class EvalsAndHardeningTests(unittest.TestCase):
             self.assertIn("gate WARNING: existing test changed: tests/test_calc.py (1 line(s) removed or replaced)", r.stdout)
             self.assertIn("Review risk: HIGH", run([MEM, "evidence"], root).stdout)
 
+    def test_installer_refuses_the_home_folder_as_a_project(self):
+        # `install.py project .` run from the home folder wrote the global Claude Code settings and a CLAUDE.md that
+        # each project under home loads; `uninstall` there removes the global skills
+        with tempfile.TemporaryDirectory() as t:
+            home = Path(t).resolve()
+            env = {"HOME": str(home), "USERPROFILE": str(home)}
+            for mode in ("project", "uninstall"):
+                r = run([INST, mode, home, "--no-upstream", "--profile", "none", "--with-sandbox"], home, env=env)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("not a project", r.stderr)
+                self.assertIn("--force", r.stderr)
+            self.assertEqual(sorted(p.name for p in home.iterdir()), [])          # nothing was written
+            repo = home / "repo"
+            repo.mkdir()
+            r = run([INST, "project", repo, "--no-upstream", "--profile", "none"], repo, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)               # a folder under home is a project
+            r = run([INST, "project", home, "--no-upstream", "--profile", "none", "--force", "--dry-run"], home, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)               # --force is the way out
+
     def test_installer_adds_codeowners_and_sandbox_settings_on_request(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

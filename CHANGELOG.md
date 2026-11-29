@@ -4,6 +4,7 @@
 
 - **Fix, Antigravity hook adapter (`templates/antigravity/hooks/aqp_agy_hook.py`)**: breaks `Stop`-hook loops observed in a live Antigravity session when `continuationActive` stayed false after a block. `handle_stop` now also checks `executionNum > 0` (and snake/camel aliases), adds the remaining documented terminal reasons (`TERMINAL_STEP_TYPE`, `TERMINAL_CUSTOM_HOOK`, `INJECTED_RESPONSE`), and keeps a local per-turn block marker outside the repo (`PLUGIN_DATA` or temp dir, keyed by conversation and latest transcript user step).
 - **Fix, `install.py` (`add_or_upgrade`)**: logs `ok (up to date)` instead of `skip (exists)` when a pack-owned hook script is already identical during `--upgrade`.
+- **`install.py project` and `install.py uninstall` refuse the home folder and the root of the file system**, unless `--force` is given. `install.py project .`, run from the home folder by mistake, wrote the global Claude Code settings (the sandbox, the hooks and the permission rules applied to every session), the subagents, and a `CLAUDE.md` that each project under home loads. `uninstall` there takes the global skills in `~/.claude/skills` for the project's skills and removes them. A folder under home is still a project. Checked by a unit test.
 
 ## 0.10.11 — 2026-11-29
 

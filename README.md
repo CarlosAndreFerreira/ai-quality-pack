@@ -71,7 +71,7 @@ claude plugin install ai-quality-pack@ai-quality-pack
 - Checked: `claude plugin validate --strict` passes on v0.10.11 (one warning: the plugin has no icon). In two agent sessions on Linux, the older three hooks ran, and the agent and the `evaluator` subagent used `aqp-memory`. In 3 live sessions on Linux with v0.10.8 (the plugin loaded with `--plugin-dir`), the plugin loaded its 3 subagents and 4 commands, the `SessionStart` hook ran, `/ai-quality-pack:init` wrote the proposal and not the gate file, the `PreToolUse` guard blocked a write to the gate file, and the `Stop` hook blocked for a gate with no commands and for a red gate. Not run in a live session: the format hook, the `evaluator` subagent from the plugin, the commands `review`, `evidence` and `doctor`, and all of the plugin on Windows (the `.cmd` launchers pass unit tests and a check by hand).
 - `claude plugin uninstall ai-quality-pack` removes it.
 
-The installer never overwrites your files. It merges `.claude/settings.json` instead of replacing it. `--upgrade` replaces pack-owned skills and keeps a backup. Where symlinks are unavailable (Windows without developer mode), it copies.
+In `project` mode, `.` is the folder that you are in: go to the repository first. The installer refuses the home folder, where `.claude/settings.json` holds your global settings. The installer never overwrites your files. It merges `.claude/settings.json` instead of replacing it. `--upgrade` replaces pack-owned skills and keeps a backup. Where symlinks are unavailable (Windows without developer mode), it copies.
 
 ## What gets installed
 

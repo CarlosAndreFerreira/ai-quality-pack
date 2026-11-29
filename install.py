@@ -910,6 +910,19 @@ def uninstall_global(a: argparse.Namespace) -> None:
     remove_if_empty(agy_plugin / "agents", agy_plugin / "rules", agy_plugin / "assets", agy_plugin / "hooks", agy_plugin)
 
 
+def refuse_home_or_root(root: Path, mode: str, force: bool) -> None:
+    """The home folder is not a project. There, `.claude/settings.json` and `.claude/agents/` are the global Claude Code
+    settings of the user, and each project under it loads `CLAUDE.md`. `uninstall` there also takes the global skills
+    in `~/.claude/skills` for the project's skills and removes them. The root of the file system is not a project either."""
+    if force or root not in (Path.home().resolve(), Path(root.anchor)):
+        return
+    what = ("writes your global Claude Code settings (sandbox, hooks, permission rules, subagents) and a CLAUDE.md that "
+            "each project under it loads") if mode == "project" else "removes your global skills in .claude/skills"
+    sys.exit(f"{root} is your home folder or the root of the file system, not a project. `install.py {mode}` there {what}. "
+             "Go to the repository first (cd /path/to/repo), use `install.py global` for the global install, "
+             "or add --force if this is what you want.")
+
+
 def main() -> None:
     global DRY
     ap = argparse.ArgumentParser(description="Install the AI Quality Pack (Antigravity + Claude Code + any Agent Skills client).")
@@ -947,7 +960,8 @@ def main() -> None:
                     help="GitHub Actions workflow: the label `agent` on an issue starts an agent run that ends in a draft pull request")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--global", dest="global_", action="store_true", help="uninstall: remove the global install")
-    ap.add_argument("--force", action="store_true", help="uninstall: also remove pack files that you changed")
+    ap.add_argument("--force", action="store_true",
+                    help="uninstall: also remove pack files that you changed; project and uninstall: allow the home folder")
     ap.add_argument("--purge-memory", action="store_true", help="uninstall: also remove .agent-memory/")
     a = ap.parse_args()
     DRY = a.dry_run
@@ -966,6 +980,7 @@ def main() -> None:
             root = Path(a.dir).resolve()
             if not root.is_dir():
                 sys.exit(f"{root} is not a directory")
+            refuse_home_or_root(root, "uninstall", a.force)
             uninstall_project(root, a)
         log("Done. Use --dry-run to see the list without a change." if not DRY else "Done (nothing was changed).")
         return
@@ -973,6 +988,7 @@ def main() -> None:
         root = Path(a.dir).resolve()
         if not root.is_dir():
             sys.exit(f"{root} is not a directory")
+        refuse_home_or_root(root, "project", a.force)
         install_project(root, a)
     else:
         home = Path.home()
