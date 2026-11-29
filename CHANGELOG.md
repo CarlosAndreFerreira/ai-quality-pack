@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`install.py project` and `install.py uninstall` refuse the home folder and the root of the file system**, unless `--force` is given. `install.py project .`, run from the home folder by mistake, wrote the global Claude Code settings (the sandbox, the hooks and the permission rules applied to every session), the subagents, and a `CLAUDE.md` that each project under home loads. `uninstall` there takes the global skills in `~/.claude/skills` for the project's skills and removes them. A folder under home is still a project. Checked by a unit test.
+
 ## 0.10.11 — 2026-11-29
 
 The sandbox option now protects the files that check the agent at the operating-system level, and the agent can no longer retry a blocked command outside the sandbox. Also: deterministic checks in `memory.py` (public API changes, flaky gates), a conflict benchmark with a corrected grader (not run with an agent yet), a small trim fix in the guard, and classical software-engineering refinements across the skills. No default of `memory.py` changed.
