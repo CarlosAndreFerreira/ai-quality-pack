@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.12 — 2026-11-29
+
+A safety fix in the installer: a project install or an uninstall in the home folder now stops, unless `--force` is given. No default of `memory.py` changed.
+
+Checked: 185 tests on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
 
 - **`install.py project` and `install.py uninstall` refuse the home folder and the root of the file system**, unless `--force` is given. `install.py project .`, run from the home folder by mistake, wrote the global Claude Code settings (the sandbox, the hooks and the permission rules applied to every session), the subagents, and a `CLAUDE.md` that each project under home loads. `uninstall` there takes the global skills in `~/.claude/skills` for the project's skills and removes them. A folder under home is still a project. Checked by a unit test.
 
