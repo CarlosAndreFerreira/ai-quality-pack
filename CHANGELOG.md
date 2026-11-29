@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.13 — 2026-11-29
+
+A fix of the Stop hook of the Antigravity plugin, which could block one turn many times, and structure work with no change of behaviour: `memory.py` in layers with no cycle, and the tests in one file per area. No default of `memory.py` changed.
+
+Checked: 188 tests on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14). The Antigravity fix is checked by unit tests and by a run of the hook by hand with the documented payload; a live Antigravity session after the fix is not run yet (the account quota was used up).
 
 - **Fix, Antigravity hook adapter (`templates/antigravity/hooks/aqp_agy_hook.py`)**: breaks the `Stop`-hook loop seen in a live Antigravity session, where the hook blocked one turn 5 times because `continuationActive` stayed false after a block. `handle_stop` now keeps a block marker for each turn outside the repository (`PLUGIN_DATA` or the temp folder, keyed by the project, the conversation and the latest user step of the transcript), so the second stop of a turn is a stop after a block. It also reads the snake-case aliases of `continuationActive`, and it treats `TERMINAL_STEP_TYPE`, `TERMINAL_CUSTOM_HOOK` and `INJECTED_RESPONSE` as terminal reasons (these three are not in the Antigravity documentation). It does not read `executionNum`: the documentation calls it only a sequence number, and its example has `executionNum: 1` on a plain stop, so a rule `executionNum > 0` could release the gate at the first stop of each turn. A test checks that a first stop with `executionNum: 1` and a red gate is blocked.
 - **Fix, `install.py` (`add_or_upgrade`)**: logs `ok (up to date)` instead of `skip (exists)` when a pack-owned hook script is already identical during `--upgrade`.
