@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`memory.py` is in layers, with no cycle between its sections.** Before, 15 of its 20 sections formed one cycle of dependencies. For example, the run log called the gate, and the gate called the commands. The cause was 31 shared helpers and constants in a high section, such as `untracked_files`, `code_state_hash`, `workspace_hash`, `gate_config` and `load_config`.
+  - The shared helpers moved down, to two new sections: `workspace state and configuration` and `review state of a feature`.
+  - The command functions (`cmd_*` and their actions) moved to the top, above only the command-line parser.
+  - A new test fails when a section uses a section below it (the acyclic dependencies principle).
+  - The file stays one file, because CI copies it from the base branch.
+  - The change moves whole blocks only. The top-level code is the same (an `ast` comparison), and the help text of each subcommand is the same. Use `git diff --color-moved` to read it.
+
 ## 0.10.12 — 2026-11-29
 
 A safety fix in the installer: a project install or an uninstall in the home folder now stops, unless `--force` is given. No default of `memory.py` changed.
