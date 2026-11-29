@@ -4957,5 +4957,12 @@ class OwnCodeTests(unittest.TestCase):
         self.assertEqual(local, [])  # CI copies this one file from the base branch; an import of a local module would not be there
 
 
+class EvalSelfTests(unittest.TestCase):
+    def test_conflict_benchmark_cases_and_grader_self_check(self):
+        r = run([PACK / "evals/conflict-cases/run_conflict.py", "--check-cases"], PACK)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("16/16 cases verified", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
