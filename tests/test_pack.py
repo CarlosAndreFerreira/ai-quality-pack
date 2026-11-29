@@ -1979,6 +1979,23 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             self.assertLessEqual(len(lines), 10)
             for part in ("Verdict:", "Checks:", "Red flags:", "Decisions to check:"):
                 self.assertIn(part, r.stdout)
+            self.assertNotIn("Meaning:", r.stdout)  # a feature is recorded: not a task of one session
+
+    def test_evidence_brief_names_the_gate_commands_and_explains_an_unknown_for_a_task_of_one_session(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            self.assertEqual(run([MEM, "init"], root).returncode, 0)
+            cmds = [f'"{self.py}" -c "pass"', f'"{self.py}" -c "print(1)"']
+            (root / ".agent-memory/gate.json").write_text(json.dumps({"commands": cmds}), encoding="utf-8")
+            self._git(root, "add", ".agent-memory/gate.json")
+            self._git(root, "commit", "-q", "-m", "gate")
+            (root / "notes.txt").write_text("a change\n", encoding="utf-8")
+            self.assertEqual(run([MEM, "gate"], root).returncode, 0)
+            r = run([MEM, "evidence", "--brief"], root)
+            self.assertIn(f'gate=pass ("{self.py}" -c "pass", "{self.py}" -c "print(1)")', r.stdout)
+            self.assertIn("Verdict: UNKNOWN (no-evidence)", r.stdout)  # the verdict does not change
+            self.assertIn("- Meaning: the gate passed, and no record shows a fix or a defect", r.stdout)
+            self.assertIn("A green gate is not proof: read the diff.", r.stdout)
             rj = run([MEM, "evidence", "--brief", "--json"], root)
             self.assertEqual(rj.returncode, 0, rj.stderr)
             data = json.loads(rj.stdout)
@@ -3566,6 +3583,57 @@ class TestProtectionTests(unittest.TestCase):
             (root / ".agent-memory/config.json").unlink()
             r = run([GUARD], root, stdin=payload, env={"CLAUDE_PROJECT_DIR": str(root), "AGENT_PACK_UNLOCK": "1"})
             self.assertEqual(r.returncode, 0)
+
+    def test_guard_lets_a_new_test_have_a_skip_decorator_and_blocks_a_skip_on_an_existing_test(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            (root / "tests/test_c.py").write_text("import calc\n\ndef test_add():\n    assert calc.add(2, 3) == 5\n", encoding="utf-8")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-q", "-m", "a pytest file")
+            old = "def test_add():\n    assert calc.add(2, 3) == 5\n"
+            new_test = ("\n\nimport sys, pytest\n\n@pytest.mark.skipif(\n    sys.version_info < (3, 8),\n    reason='old Python',\n)\n"
+                        "def test_new():\n    assert calc.add(1, 1) == 2\n")
+            allowed = [
+                ("Edit", {"file_path": "tests/test_c.py", "old_string": old, "new_string": old + new_test}),
+                ("Write", {"file_path": "tests/test_c.py", "content": "import calc\n\n" + old + new_test}),
+            ]
+            for tool, args in allowed:
+                r = self._guard(root, tool, args)
+                self.assertEqual(r.returncode, 0, (tool, r.stderr))
+            blocked = [
+                # a skip on the existing test
+                ("Edit", {"file_path": "tests/test_c.py", "old_string": "def test_add():", "new_string": "import pytest\n@pytest.mark.skip\ndef test_add():"}),
+                # the existing test renamed, with a skip: a test turned off
+                ("Edit", {"file_path": "tests/test_c.py", "old_string": "def test_add():",
+                          "new_string": "import pytest\n@pytest.mark.skip\ndef test_add_renamed():"}),
+                # a new class with a skip around the existing test
+                ("Write", {"file_path": "tests/test_c.py", "content": "import calc, pytest\n\n@pytest.mark.skip\nclass TestAll:\n"
+                           "    def test_add(self):\n        assert calc.add(2, 3) == 5\n"}),
+                # a new test with a skip, and a skip in the body of the existing test
+                ("Edit", {"file_path": "tests/test_c.py", "old_string": old,
+                          "new_string": "def test_add():\n    pytest.skip('later')\n    assert calc.add(2, 3) == 5\n" + new_test}),
+            ]
+            for tool, args in blocked:
+                r = self._guard(root, tool, args)
+                self.assertEqual(r.returncode, 2, (tool, args, r.stderr))
+                self.assertIn("removes or turns off an existing test", r.stderr)
+
+    def test_guard_blocks_each_form_of_inline_code_on_a_protected_file_and_names_the_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            for command in ("python3 -c \"open('.agent-memory/gate.json','w').write('{}')\"",
+                            "python3 -W ignore -c \"open('.agent-memory/gate.json','w').write('{}')\"",
+                            "node --eval=\"require('fs').writeFileSync('.agent-memory/gate.json','{}')\"",
+                            "env FOO=1 node -e \"require('fs').writeFileSync('.agent-memory/gate.json','{}')\""):
+                r = self._guard(root, "Bash", {"command": command})
+                self.assertEqual(r.returncode, 2, (command, r.stderr))
+                self.assertIn("is one of the files that check the agent's work", r.stderr)
+            self.assertEqual(self._guard(root, "Bash", {"command": "python3 -c \"print(open('.agent-memory/gate.json').read())\" 2>&1"}).returncode, 2)
+            self.assertEqual(self._guard(root, "Bash", {"command": "cat .agent-memory/gate.json"}).returncode, 0)  # a read
+            long = "echo " + "x" * 200 + " && rm tests/test_a.py"
+            r = self._guard(root, "Bash", {"command": long})
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("rm tests/test_a.py", r.stderr)  # the message keeps the end of a long part
 
     def test_guard_append_only_mode_blocks_lines_removed_from_an_existing_test(self):
         with tempfile.TemporaryDirectory() as t:

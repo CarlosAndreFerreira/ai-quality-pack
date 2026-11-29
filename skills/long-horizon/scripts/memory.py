@@ -3107,16 +3107,34 @@ def run_as_json(a: argparse.Namespace) -> None:
     sys.exit(code)
 
 
+def brief_gate_text(ref: str, state: str) -> str:
+    """`pass (pytest -q, ruff check .)`: which commands passed. A reviewer reads the commands faster than "pass"."""
+    if state != "pass" or not GATE.exists():
+        return state
+    try:
+        cmds = [str(c) for c in gate_config(ref)[0].get("commands") or []]
+    except Exception:
+        return state
+    if not cmds:
+        return state
+    shown = ", ".join(clean(safe_cmd(c), 40) for c in cmds[:3]) + (f", +{len(cmds) - 3}" if len(cmds) > 3 else "")
+    return f"{state} ({shown})"
+
+
 def evidence_brief(ref: str, gaps: List[str], warnings: List[str], risk: str) -> str:
     """Compact 5 to 8 line PR Decision Brief derived solely from verified records."""
     v = records_verdict()
     recs = v["records"]
     verdict_txt = f"{v['verdict']} ({v['unknown']})" if v.get("unknown") else v["verdict"]
+    gate_txt = brief_gate_text(ref, recs.get("gate", "none"))
     lines = [
         "## PR Decision Brief",
         f"- Verdict: {verdict_txt} · Risk: {risk}",
-        f"- Checks: gate={recs.get('gate', 'none')} · repro={recs.get('reproduction', 'none')} · counterexample={recs.get('counterexample', 'none')}",
+        f"- Checks: gate={gate_txt} · repro={recs.get('reproduction', 'none')} · counterexample={recs.get('counterexample', 'none')}",
     ]
+    if v.get("unknown") == "no-evidence" and recs.get("gate") == "pass" and not load_features():
+        lines.append("- Meaning: the gate passed, and no record shows a fix or a defect. That is normal for a task of one "
+                     "session, where a reproduction is optional. A green gate is not proof: read the diff.")
     flags = [clean(w, 100) for w in warnings if NEW_GATE_NOTE not in w]
     oos = out_of_scope_files(ref)
     if oos:

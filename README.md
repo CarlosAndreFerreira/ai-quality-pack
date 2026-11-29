@@ -107,13 +107,22 @@ Upstream (MIT, [mattpocock/skills](https://github.com/mattpocock/skills), pinned
 
 ## The loop
 
+The default, for a task of one session:
+
 ```
-request → task open → acceptance criteria → implement → gate → evaluator (fresh context)
-                                                          │ fail ×3 → ⚑ needs-human
-                                                          └ pass → feature pass --verified-by evaluator → commit → progress
-mistake / win → lesson add (dedup) → digest every session → helpful/harmful votes
-             recurring or harmful → skill-evolve proposal → skill-eval verdict → human approves → commit (revertible)
+request → implement → gate (the project's commands; the Stop hook blocks a red gate) → evidence --brief → a person reviews the diff
+             guard: the agent cannot change the gate, the hooks, or turn off an existing test
+             a test and the request in conflict → the agent stops and says which check conflicts with which part of the request
 ```
+
+Optional, for work over several sessions or where you want a recorded test from before the change:
+
+```
+request → feature add (criteria + tests, before the change) → implement → gate → repro → memory.py verdict
+             a defect that you suspect → memory.py counterexample (a command that shows it); the evaluator subagent can look for one
+```
+
+The evaluator subagent is not the default reviewer. On two sets of hard SWE-bench patches it was not better than a plain review of the issue and the diff, and it cost 4.5 times more ([docs/RESULTS.md](docs/RESULTS.md)). Lessons and `skill-evolve` stay available with `--full`.
 
 ## Operating rules
 

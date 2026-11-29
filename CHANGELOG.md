@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Fix, guard: a new Python test with a skip decorator is not blocked.** The guard counted the skip markers of a test file, so a new test with `@pytest.mark.skipif(sys.version_info < (3, 8))` was blocked as "turns off an existing test": the 3 blocks of the guard in the measurement of version 0.10.9 were of this kind and of an import. A skip decorator on a new function no longer counts. A skip on an existing test, a skip on a class, and a skip on a renamed test are still blocked.
+- **Fix, guard: code from the command line that writes a protected file is blocked in each form.** `python3 -W ignore -c "..."` and `node --eval="..."` on the gate file passed; only `python -c` was blocked. The guard now uses the same test as its part for tests. This is coherence, not a security bound: a script that the agent writes in another file still passes (SECURITY.md).
+- **The block messages of the guard keep the end of a long command**, where the file name usually is, in place of its first 120 characters. A block for a skip appended to a test names the part of the command, not the start of the whole command.
+- **`evidence --brief` names the commands of the gate that passed**, and for a task of one session with no record it says what the `UNKNOWN` means: no record shows a fix or a defect, and a green gate is not proof.
+- **The README shows the default flow** (gate, guard, evidence, a person reviews) and the recorded flow as an option, in place of the full flow with the evaluator. **`/ai-quality-pack:review` starts with a plain review** of the requirement and the diff; the evaluator subagent is an option to look for a counterexample. Reason: on two sets of patches the evaluator was not better than a plain review and cost 4.5 times more.
+
 ## 0.10.9 — 2026-11-27
 
 One measurement, with no change of code ([docs/RESULTS.md](docs/RESULTS.md)). The code is that of version 0.10.8; only the version number changed.

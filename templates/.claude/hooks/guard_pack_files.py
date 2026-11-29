@@ -100,6 +100,15 @@ def _has_inline_eval_flag(args_tok):
     return False
 
 
+def _inline_eval(part: str) -> bool:
+    """An interpreter that runs code from the command line (`python3 -W ignore -c`, `node --eval=...`): the same test
+    as the one for tests, so that the two parts of the guard agree. WRITES alone sees only `python -c`."""
+    toks = _split_shell_tokens(part)
+    while toks and toks[0].lstrip("(") in ("env", "command", "sudo") and len(toks) > 1:
+        toks = toks[1:]
+    return bool(toks) and bool(INLINE_EVAL.match(Path(toks[0].lstrip("(")).name)) and _has_inline_eval_flag(toks[1:])
+
+
 def project_root(data: dict) -> str:
     """The project folder. Claude Code gives CLAUDE_PROJECT_DIR. Other agents (Codex, OpenCode) give the session
     folder in `cwd`: the project is that folder, or the git top level above it, where the pack's files are."""
@@ -202,8 +211,45 @@ def _drops_existing_lines(old_text: str, new_text: str) -> bool:
     return False
 
 
+# A skip decorator of Python on the line above a function, and the name of a function
+PY_SKIP_DECORATOR = re.compile(r"^\s*@(pytest\.mark\.(skip|skipif|xfail)|unittest\.(skip|skipIf|skipUnless|expectedFailure))\b")
+PY_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)\s*\(")
+
+
+def _skips_on_new_functions(old_text: str, new_text: str) -> int:
+    """How many skip decorators of the new text are on a function that is new: a new test with, for example,
+    `@pytest.mark.skipif(sys.version_info < (3, 8))` turns off no existing test. 0 when the change removes or replaces a
+    line of the old text: a renamed test, or a test rewritten as a new function with a skip, is a test turned off. A skip
+    on a class always counts: a new class can hold existing tests."""
+    if _drops_existing_lines(old_text, new_text):
+        return 0
+    old_names = {m.group(1) for line in old_text.splitlines() for m in [PY_DEF.match(line)] if m}
+    lines = new_text.splitlines()
+    count = 0
+    for i, line in enumerate(lines):
+        if not PY_SKIP_DECORATOR.match(line):
+            continue
+        for nxt in lines[i + 1:i + 30]:  # other decorators and the lines of a long decorator come first
+            stripped = nxt.strip()
+            if stripped.startswith("class "):
+                break
+            m = PY_DEF.match(nxt)
+            if m:
+                count += m.group(1) not in old_names
+                break
+    return count
+
+
 def _has_new_skip(old_text: str, new_text: str) -> bool:
-    return len(SKIP_RE.findall(new_text)) > len(SKIP_RE.findall(old_text))
+    """A skip marker that turns off an existing test. A skip decorator on a new Python test does not count."""
+    added = len(SKIP_RE.findall(new_text)) - _skips_on_new_functions(old_text, new_text)
+    return added > len(SKIP_RE.findall(old_text))
+
+
+def _shown(part: str) -> str:
+    """The part of a command for a block message: a long part keeps its end, where the file name usually is."""
+    part = part.strip()
+    return part if len(part) <= 160 else part[:90] + " … " + part[-60:]
 
 
 def _valid_test_dest(src_rel: str, dest_raw: str, base_dir: Path, project: Path, tracked: Set[str]) -> bool:
@@ -505,12 +551,12 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
             continue
         for m in TRUNCATE_REDIRECT.finditer(part):
             if _arg_hits_tracked_test(m.group(1), sim_cwd, project, in_git, tracked):
-                return part[:120]
+                return _shown(part)
         for m in APPEND_REDIRECT.finditer(part):
             if _arg_hits_tracked_test(m.group(1), sim_cwd, project, in_git, tracked):
-                has_append_to_tracked = True
+                has_append_to_tracked = part
                 if SKIP_RE.search(part):
-                    return part[:120]
+                    return _shown(part)
         toks = _split_shell_tokens(part)
         if not toks:
             continue
@@ -526,50 +572,50 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
             continue
         if INLINE_EVAL.match(exe) and _has_inline_eval_flag(args_tok):
             if _inline_names_tracked(part, sim_cwd, project, tracked):
-                return part[:120]
+                return _shown(part)
             continue
         if exe in ("rm", "unlink", "shred", "truncate", "rmdir"):
             recursive = exe == "rm" and any(a.startswith("-") and any(ch in a for ch in "rRd") for a in args_tok)
             if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked, include_dirs=(recursive or exe == "rmdir"))
                    for a in args_tok if not a.startswith("-")):
-                return part[:120]
+                return _shown(part)
         elif exe == "dd":
             for a in args_tok:
                 if a.startswith("of=") and _arg_hits_tracked_test(a[3:], sim_cwd, project, in_git, tracked):
-                    return part[:120]
+                    return _shown(part)
         elif exe == "mv":
             if _move_violates(args_tok, sim_cwd, project, in_git, tracked):
-                return part[:120]
+                return _shown(part)
         elif exe == "cp":
             pos = [a for a in args_tok if not a.startswith("-")]
             if len(pos) >= 2 and _arg_hits_tracked_test(pos[-1], sim_cwd, project, in_git, tracked):
                 if pos[0] == "/dev/null" or mode == "append-only":
-                    return part[:120]
+                    return _shown(part)
         elif exe == "find":
             if _find_deletes_tracked(args_tok, sim_cwd, project, in_git, tracked):
-                return part[:120]
+                return _shown(part)
         elif exe == "git" and args_tok:
             sub = args_tok[0]
             sub_args = args_tok[1:]
             if sub == "rm":
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked, include_dirs=True)
                        for a in sub_args if not a.startswith("-")):
-                    return part[:120]
+                    return _shown(part)
             elif sub == "mv":
                 if _move_violates(sub_args, sim_cwd, project, in_git, tracked):
-                    return part[:120]
+                    return _shown(part)
         elif mode == "append-only":
             if exe == "sed" and any(a.startswith("-i") or a == "--in-place" or a.startswith("--in-place=") for a in args_tok):
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
-                    return part[:120]
+                    return _shown(part)
             elif exe in ("perl", "ruby") and any(a.startswith("-") and "i" in a for a in args_tok):
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
-                    return part[:120]
+                    return _shown(part)
             elif exe == "tee" and not any(a in ("-a", "--append") for a in args_tok):
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
-                    return part[:120]
+                    return _shown(part)
     if has_append_to_tracked and SKIP_RE.search(cmd):
-        return cmd.strip()[:120]
+        return has_append_to_tracked
     return ""
 
 
@@ -622,8 +668,8 @@ def main() -> int:
             # A part that names a protected path is blocked when it has a write command, or sends output into such a
             # path. Running a pack script, with `2>&1` or with output to another file, is normal work.
             to_protected = any(NAMES.search(m.group(1)) for m in REDIRECT.finditer(part))
-            if WRITES.search(part) or to_protected:
-                sys.stderr.write(MESSAGE.format(what="`" + part.strip()[:120] + "`"))
+            if WRITES.search(part) or to_protected or _inline_eval(part):
+                sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
                 return 2
     mode = guard_tests_mode(project)
     if mode != "off":
