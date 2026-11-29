@@ -41,7 +41,7 @@ All four commands must pass. Say in the pull request which OS and Python version
 These rules keep the pack honest. A pull request that breaks one will be asked to change.
 
 - **No new dependency.** The scripts run with the Python standard library, so that anyone can read what runs in their repository. CI copies `memory.py` from the base branch as one file: do not split it into modules, and do not import a local module from it. Its sections are its modules, in layers: a section uses only the sections above it (a test checks this). Put a helper that two sections share in the lower of the two layers, for example `workspace state and configuration`.
-- **A bug fix comes with a test that fails without the fix.** A new behaviour comes with a test of that behaviour.
+- **A bug fix comes with a test that fails without the fix.** A new behaviour comes with a test of that behaviour. The tests are in one file per area (`tests/test_gate.py`, `tests/test_install.py`, and so on); paths, helpers and fixture programs that two files use are in `tests/support.py`.
 - **No claim without data.** Do not change a number or a conclusion in [docs/RESULTS.md](docs/RESULTS.md), the README or the CHANGELOG without the measurement behind it: protocol, raw results and limits. "Not measured" is a correct statement; a claim that sounds measured and is not is a defect.
 - **Do not weaken a check.** A change that makes the gate, the guard, the verdict or the secret scan accept more needs its reason in the pull request, and a test for the case that it still refuses.
 - **Keep functions small.** A test limits the complexity of the functions of `memory.py`. If your change hits the limit, split the function; do not raise the limit.
