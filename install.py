@@ -312,8 +312,11 @@ def add_if_absent(src: Path, dst: Path, text: str = None) -> None:
 
 def add_or_upgrade(src: Path, dst: Path, upgrade: bool) -> None:
     """A pack-owned script: added if absent; with --upgrade a different copy is replaced and backed up."""
-    if not dst.exists() or not upgrade or dst.read_bytes() == src.read_bytes():
+    if not dst.exists() or not upgrade:
         add_if_absent(src, dst)
+        return
+    if dst.read_bytes() == src.read_bytes():
+        log(f"ok (up to date): {dst}")
         return
     backup = dst.parent / ".backup" / dt.datetime.now().strftime("%Y%m%d-%H%M%S") / dst.name
     log(f"upgrade: {dst} (backup → {backup})")
