@@ -4999,16 +4999,18 @@ class AntigravityPluginTests(unittest.TestCase):
             }), env=env).stdout)
             self.assertEqual(stop4, {})
 
-            # executionNum > 0 signals continuation even when continuationActive is False
+            # executionNum is not a continuation flag: the documented example has `executionNum: 1` on a plain stop,
+            # so the first stop of a turn with executionNum 1 and a red gate is still blocked, one time
             with transcript.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({
                     "step_index": 12, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-29T17:02:00Z",
                 }) + "\n")
-            stop_exec = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
-                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
-                "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 1,
-            }), env=env).stdout)
-            self.assertEqual(stop_exec, {})
+            for exec_num, expected in ((1, "continue"), (2, None)):
+                stop_exec = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                    "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                    "terminationReason": "model_stop", "continuationActive": False, "executionNum": exec_num,
+                }), env=env).stdout)
+                self.assertEqual(stop_exec.get("decision"), expected, exec_num)
 
             # Additional documented terminal reasons exit cleanly and clear pending local stop state
             with transcript.open("a", encoding="utf-8") as fh:

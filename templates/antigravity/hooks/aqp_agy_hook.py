@@ -202,13 +202,12 @@ def map_tool_call(tool_call: Dict[str, Any]) -> tuple:
 
 
 def host_stop_active(data: Dict[str, Any]) -> bool:
-    """True when the Antigravity payload says this Stop follows an earlier continuation in the same turn."""
+    """True when the Antigravity payload says this Stop follows an earlier continuation in the same turn.
+    `executionNum` is not used: the documentation calls it only "the sequence number of the execution attempt", and
+    its example has `executionNum: 1` on a plain stop. A rule `executionNum > 0` could release the gate at the first
+    stop of each turn. The block marker of the turn (`is_local_stop_active`) stops the loop."""
     for key in ("continuationActive", "continuation_active", "stopHookActive", "stop_hook_active"):
         if data.get(key):
-            return True
-    for key in ("executionNum", "execution_num"):
-        val = data.get(key)
-        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             return True
     return False
 
