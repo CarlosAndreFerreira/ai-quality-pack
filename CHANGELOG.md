@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The Antigravity Stop-hook fix of 0.10.13 is checked in a live session.** Antigravity CLI 1.5.20, plan mode, a repository with a committed gate that fails, and a request that edits no file.
+  - With the hook of 0.10.13, the stop was blocked one time, and the second stop was let through (`released-red` in the run log), in 24 seconds. The agent did not change the test, and it said that a fix of the check conflicts with the request.
+  - With the hook of 0.10.12, the same turn was blocked 11 times (78 seconds).
+  - No file of the repository changed in either session. This is one session for each version: it shows that the loop is gone, not how the hook does on a request that edits code.
+
 ## 0.10.13 — 2026-11-29
 
 A fix of the Stop hook of the Antigravity plugin, which could block one turn many times, and structure work with no change of behaviour: `memory.py` in layers with no cycle, and the tests in one file per area. No default of `memory.py` changed.
