@@ -604,7 +604,7 @@ class ObservabilityTests(unittest.TestCase):
             m("lesson", "add", "--key", "some-rule", "--rule", "Do the thing every time.")
             m("lesson", "vote", "--key", "some-rule", "--vote", "helpful")
             d = json.loads(m("stats", "--json").stdout)
-            self.assertEqual((d["gate"]["runs"], d["gate"]["failed"], d["gate"]["skipped"]), (2, 1, 1))
+            self.assertEqual((d["gate"]["runs"], d["gate"]["failed"], d["gate"]["skipped"], d["gate"]["flaky"]), (2, 1, 1, 0))  # code changed between fail and pass -> not flaky
             self.assertEqual(d["gate"]["fail_rate"], 0.5)
             self.assertEqual(d["sessions"], 1)
             self.assertEqual(d["features"]["passed"], 2)
@@ -2012,6 +2012,51 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             self.assertIn("Rule 4 of the definition of done does not apply then", rules)
             # the guard blocks a write of the gate file, so no rule tells the agent to write it
             self.assertNotIn("write the file and tell the user", (PACK / "templates/antigravity/rules/AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_evidence_reports_public_api_changes_and_flaky_gate(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            (root / "api.py").write_text(
+                "def greet(name, greeting='hi'):\n    return f'{greeting} {name}'\n\n"
+                "def _private(x):\n    return x\n\n"
+                "class Client:\n    def fetch(self, url, timeout=5):\n        return url\n    def drop_me(self):\n        return 1\n",
+                encoding="utf-8",
+            )
+            self._git(root, "add", "api.py")
+            self._git(root, "commit", "-q", "-m", "add api")
+            self.assertEqual(run([MEM, "init"], root).returncode, 0)
+            env_cmd = f'"{self.py}" -c "import os, sys; sys.exit(0 if os.environ.get(\'GATE_FLAKE_OK\') == \'1\' else 1)"'
+            (root / ".agent-memory/gate.json").write_text(json.dumps({"commands": [env_cmd]}), encoding="utf-8")
+            self._git(root, "add", ".agent-memory/gate.json")
+            self._git(root, "commit", "-q", "-m", "env gate")
+
+            # modify public API: change default, remove method, add brand-new function, touch private helper and tests
+            (root / "api.py").write_text(
+                "def greet(name, greeting='hello', excited=False):\n    return f'{greeting} {name}'\n\n"
+                "def brand_new(x):\n    return x\n\n"
+                "def _private(x, y=1):\n    return x + y\n\n"
+                "class Client:\n    def fetch(self, url, timeout=5):\n        return url\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run([MEM, "gate"], root, stdin="", env={"GATE_FLAKE_OK": "0"}).returncode, 1)
+            r_pass = run([MEM, "gate"], root, stdin="", env={"GATE_FLAKE_OK": "1"})
+            self.assertEqual(r_pass.returncode, 0, r_pass.stdout + r_pass.stderr)
+            self.assertIn("gate WARNING: flaky check", r_pass.stdout)
+
+            ev = run([MEM, "evidence"], root).stdout
+            self.assertIn("- Public API: api.py: public signature changed `greet(name, greeting='hi')` -> `greet(name, greeting='hello', excited=False)`", ev)
+            self.assertIn("- Public API: api.py: public API removed `Client.drop_me(self)`", ev)
+            self.assertNotIn("_private", ev)
+            self.assertNotIn("brand_new", ev)
+            self.assertIn("- Flaky gate:", ev)
+
+            brief = run([MEM, "evidence", "--brief"], root).stdout
+            self.assertIn("2 public API change(s):", brief)
+            self.assertIn("flaky gate (", brief)
+
+            st = json.loads(run([MEM, "stats", "--json"], root).stdout)
+            self.assertEqual(st["gate"]["flaky"], 1)
+            self.assertIn("1 flaky", run([MEM, "stats"], root).stdout)
 
     def test_evidence_lists_what_is_verified_and_what_is_not(self):
         with tempfile.TemporaryDirectory() as t:
@@ -3635,6 +3680,11 @@ class TestProtectionTests(unittest.TestCase):
             r = self._guard(root, "Bash", {"command": long})
             self.assertEqual(r.returncode, 2, r.stderr)
             self.assertIn("rm tests/test_a.py", r.stderr)  # the message keeps the end of a long part
+            long_append = "echo '@pytest.mark.skip " + "x" * 200 + "' >> tests/test_a.py"
+            ra = self._guard(root, "Bash", {"command": long_append})
+            self.assertEqual(ra.returncode, 2, ra.stderr)
+            self.assertIn("tests/test_a.py", ra.stderr)
+            self.assertIn("…", ra.stderr)
 
     def test_guard_append_only_mode_blocks_lines_removed_from_an_existing_test(self):
         with tempfile.TemporaryDirectory() as t:

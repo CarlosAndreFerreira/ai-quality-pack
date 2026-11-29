@@ -10,11 +10,11 @@ license: MIT
 2. Read the tests that cover the change. Missing tests are a finding.
 
 ## Order of attention (stop polishing style while correctness issues exist)
-1. **Correctness** — wrong logic, off-by-one, wrong condition, unhandled None/null, wrong error swallowed, broken invariants.
+1. **Correctness** — wrong logic, off-by-one, wrong condition, unhandled None/null, wrong error swallowed, broken invariants or unverified preconditions (who guarantees non-empty, bounds, or timezone?).
 2. **Concurrency & state** — races, shared mutable state, non-idempotent retries, transactions not committed/rolled back, missing awaits.
 3. **Failure modes** — timeouts, partial failure, resource leaks (files, connections, locks), unbounded memory/queues.
 4. **Security** — injection, authz checks, secrets in code/logs, unsafe deserialisation, SSRF. (Use `aqp-security-review` skill for a deep pass.)
-5. **Contracts** — public API/type/schema changes, backwards compatibility, migrations.
+5. **Contracts** — public API/signature/type/schema changes, backwards compatibility, migrations, and revert safety (does reverting this commit break data written while it was deployed?).
 6. **Performance** — N+1 queries, O(n²) on real sizes, sync I/O in async paths. Only when it matters at expected scale.
 7. **Maintainability** — naming, duplication, dead code, misleading comments.
 

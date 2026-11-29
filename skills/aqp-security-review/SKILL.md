@@ -9,7 +9,7 @@ metadata:
 # Security review
 
 ## 1. Map the attack surface
-List the entry points in scope: HTTP routes, CLI args, queue consumers, uploads, webhooks, scheduled jobs, LLM tool calls, MCP servers. For each, note the caller and its trust level.
+List the entry points in scope: HTTP routes, CLI args, queue consumers, uploads, webhooks, scheduled jobs, LLM tool calls, MCP servers. For each, note the caller, trust level, and **trust boundary** where untrusted input enters; check default-deny authz invariants.
 
 ## 2. OWASP Top 10:2025 — check what applies
 - **A01 Broken Access Control** (now includes SSRF): explicit authz on every route; object-level checks (does the query filter by owner/tenant?); server-side fetch of user URLs blocks private ranges and metadata endpoints.
@@ -21,7 +21,7 @@ List the entry points in scope: HTTP routes, CLI args, queue consumers, uploads,
 - **A07 Authentication Failures**: session expiry/rotation, MFA hooks, brute-force protection, password reset flow.
 - **A08 Software or Data Integrity Failures**: unsafe deserialisation (`pickle`, `yaml.load`, `eval`); unsigned updates or artifacts.
 - **A09 Logging & Alerting Failures**: security events logged without secrets/PII; failures are alertable.
-- **A10 Mishandling of Exceptional Conditions**: no fail-open (an exception must not skip an auth check); no broad `except: pass`; stack traces not returned to clients; resources released on error paths.
+- **A10 Mishandling of Exceptional Conditions**: no fail-open (an exception must not skip an auth check); no broad `except: pass`; no TOCTOU (check-then-act) races on files, permissions, quotas or one-time tokens; stack traces not returned to clients; resources released on error paths.
 
 ## 3. LLM / agent code — OWASP Top 10 for LLM Applications 2025
 - **LLM01 Prompt Injection**: untrusted text (web, docs, email, issues, tool output, memory files) must not be able to change instructions or trigger tools.

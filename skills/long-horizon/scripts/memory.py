@@ -1861,12 +1861,44 @@ def gate_no_check(reason: str, check: bool) -> None:
     sys.exit(1)
 
 
+NON_FLAKY_GATE_FAILS = {"risk rules", "test changes", "secret scan", "no commands"}
+
+
+def _last_gate_run() -> Optional[dict]:
+    for e in reversed(read_jsonl(EVENTS)):
+        if e.get("ev") == "gate" and e.get("result") in ("pass", "fail"):
+            return e
+    return None
+
+
+def flaky_gate_command(wh: str) -> str:
+    """If the last gate run failed for this exact workspace hash, return the failed command name."""
+    last = _last_gate_run()
+    if last and last.get("result") == "fail" and last.get("hash") == wh[:16] and last.get("failed") not in NON_FLAKY_GATE_FAILS:
+        return str(last.get("failed") or "command")
+    return ""
+
+
+def current_gate_flaky() -> str:
+    """If the latest gate pass on this workspace followed an unchanged-code failure, return that command."""
+    last = _last_gate_run()
+    if last and last.get("result") == "pass" and last.get("flaky") and last.get("hash") == workspace_hash()[:16]:
+        return str(last["flaky"])
+    return ""
+
+
+def evidence_flaky_lines() -> List[str]:
+    f = current_gate_flaky()
+    return [f"- Flaky gate: `{clean(f, 100)}` failed and then passed on unchanged code"] if f else []
+
+
 def gate_fail(message: str, failed: str, warnings: List[str], **fields) -> None:
     """A gate failure: print why, remove the record of the last pass, write the run log line, exit 1."""
     print(message)
     with contextlib.suppress(FileNotFoundError):
         GATE_PASS.unlink()
-    log_event("gate", result="fail", failed=failed, **fields, warnings=warnings or None)
+    h = None if failed in NON_FLAKY_GATE_FAILS else workspace_hash()[:16]
+    log_event("gate", result="fail", failed=failed, hash=h, **fields, warnings=warnings or None)
     sys.exit(1)
 
 
@@ -1972,8 +2004,12 @@ def cmd_gate(a: argparse.Namespace) -> None:
         return
     t0 = time.time()
     gate_checks(ref, cfg, warnings, t0)
+    flaky = flaky_gate_command(wh)
+    if flaky:
+        print(f"gate WARNING: flaky check — `{flaky}` failed and then passed on unchanged code")
     GATE_PASS.write_text(wh + "\n", encoding="utf-8")
-    log_event("gate", result="pass", commands=len(cfg.get("commands", [])), seconds=round(time.time() - t0, 1), warnings=warnings or None)
+    log_event("gate", result="pass", commands=len(cfg.get("commands", [])), seconds=round(time.time() - t0, 1),
+              hash=wh[:16], flaky=flaky or None, warnings=warnings or None)
     print("gate PASSED")
 
 
@@ -3049,7 +3085,7 @@ def evidence_report(ref: str, cost: Optional[float] = None, extra_warnings: Opti
     oos = out_of_scope_files(ref)
     if oos:
         lines.append(f"- Out of scope: {len(oos)} file(s) ({', '.join(clean(p, 80) for p in oos[:10])})")
-    lines += evidence_wider_scope()
+    lines += evidence_wider_scope() + evidence_api_lines(ref) + evidence_flaky_lines()
     stat = git("diff", "--shortstat", ref, "--", ".", f":(exclude){ROOT.as_posix()}")
     new = [f for f in untracked_files() if not f.replace("\\", "/").startswith(ROOT.as_posix().rstrip("/") + "/")]
     lines.append(f"- Change against {ref}: {stat.strip() or 'no tracked changes'}"
@@ -3121,6 +3157,23 @@ def brief_gate_text(ref: str, state: str) -> str:
     return f"{state} ({shown})"
 
 
+def brief_extra_flags(ref: str, warnings: List[str]) -> List[str]:
+    flags = [clean(w, 100) for w in warnings if NEW_GATE_NOTE not in w]
+    oos = out_of_scope_files(ref)
+    if oos:
+        flags.append(f"{len(oos)} out-of-scope file(s)")
+    rules = risk_matches(ref)[0]
+    if rules:
+        flags.append(f"{len(rules)} risk rule(s) matched")
+    api = api_changes(ref)
+    if api:
+        flags.append(f"{len(api)} public API change(s): {clean(api[0], 80)}")
+    flaky = current_gate_flaky()
+    if flaky:
+        flags.append(f"flaky gate ({clean(flaky, 60)})")
+    return flags
+
+
 def evidence_brief(ref: str, gaps: List[str], warnings: List[str], risk: str) -> str:
     """Compact 5 to 8 line PR Decision Brief derived solely from verified records."""
     v = records_verdict()
@@ -3135,13 +3188,7 @@ def evidence_brief(ref: str, gaps: List[str], warnings: List[str], risk: str) ->
     if v.get("unknown") == "no-evidence" and recs.get("gate") == "pass" and not load_features():
         lines.append("- Meaning: the gate passed, and no record shows a fix or a defect. That is normal for a task of one "
                      "session, where a reproduction is optional. A green gate is not proof: read the diff.")
-    flags = [clean(w, 100) for w in warnings if NEW_GATE_NOTE not in w]
-    oos = out_of_scope_files(ref)
-    if oos:
-        flags.append(f"{len(oos)} out-of-scope file(s)")
-    rules = risk_matches(ref)[0]
-    if rules:
-        flags.append(f"{len(rules)} risk rule(s) matched")
+    flags = brief_extra_flags(ref, warnings)
     if flags:
         lines.append("- Red flags: " + "; ".join(flags[:4]))
     feats = load_features()
@@ -3521,6 +3568,76 @@ def cmd_complexity(a: argparse.Namespace) -> None:
         print(f"complexity: {f}")
     print(f"complexity: {len(found)} function(s) over the limit of {a.max} in the change against {a.base} (Python files only)")
     sys.exit(1 if found else 0)
+
+
+# ---------------------------------------------------------------- public API stability (Python)
+def _py_default(node) -> str:
+    import ast
+    try:
+        return clean(ast.unparse(node), 20)
+    except Exception:
+        return "..."
+
+
+def _py_sig(args) -> str:
+    pos = list(getattr(args, "posonlyargs", [])) + list(args.args)
+    defs = [None] * (len(pos) - len(args.defaults)) + list(args.defaults)
+    parts = [f"{p.arg}={_py_default(d)}" if d is not None else p.arg for p, d in zip(pos, defs)]
+    if getattr(args, "posonlyargs", None):
+        parts.insert(len(args.posonlyargs), "/")
+    if args.vararg:
+        parts.append(f"*{args.vararg.arg}")
+    elif args.kwonlyargs:
+        parts.append("*")
+    for p, d in zip(args.kwonlyargs, args.kw_defaults):
+        parts.append(f"{p.arg}={_py_default(d)}" if d is not None else p.arg)
+    if args.kwarg:
+        parts.append(f"**{args.kwarg.arg}")
+    return "(" + ", ".join(parts) + ")"
+
+
+def py_public_signatures(source: str) -> Dict[str, str]:
+    """Map public Python function/method names to formatted signatures (ignores annotations)."""
+    import ast
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {}
+    out: Dict[str, str] = {}
+    funcs = (ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in tree.body:
+        if isinstance(node, funcs) and not node.name.startswith("_"):
+            out[node.name] = _py_sig(node.args)
+        elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+            for m in node.body:
+                if isinstance(m, funcs) and (not m.name.startswith("_") or m.name == "__init__"):
+                    out[f"{node.name}.{m.name}"] = _py_sig(m.args)
+    return out
+
+
+def api_changes(ref: str) -> List[str]:
+    """Removed or re-typed-signature public Python functions/methods compared with `ref` (excludes tests)."""
+    out: List[str] = []
+    changed = git("diff", "--name-only", "--no-renames", ref, "--", "*.py").splitlines()
+    for path in sorted(set(changed)):
+        if not path or path.startswith(ROOT.as_posix() + "/") or TEST_PATH_RE.search(path):
+            continue
+        r = subprocess.run(["git", "show", f"{ref}:./{path}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            continue
+        old = py_public_signatures(r.stdout)
+        p = Path(path)
+        new = py_public_signatures(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        for name in sorted(old):
+            if name not in new:
+                out.append(f"{path}: public API removed `{name}{old[name]}`")
+            elif new[name] != old[name]:
+                out.append(f"{path}: public signature changed `{name}{old[name]}` -> `{name}{new[name]}`")
+    return out
+
+
+def evidence_api_lines(ref: str) -> List[str]:
+    return [f"- Public API: {clean(x, 160)}" for x in api_changes(ref)[:6]]
 
 
 # ---------------------------------------------------------------- governance: secrets, provenance, audit
@@ -3921,6 +4038,7 @@ def stats_data(evs: List[dict], days: int) -> dict:
     return {
         "days": days, "events": len(evs), "sessions": len({e["session"] for e in evs if e.get("session")}),
         "gate": {"runs": len(ran), "failed": len(failed), "skipped": len(gates) - len(ran),
+                 "flaky": sum(1 for g in ran if g.get("flaky")),
                  "fail_rate": round(len(failed) / len(ran), 2) if ran else None,
                  "median_seconds": secs[len(secs) // 2] if secs else None,
                  "fails_by_command": dict(Counter(g.get("failed", "?") for g in failed).most_common(5))},
@@ -3940,7 +4058,9 @@ def print_stats(data: dict) -> None:
     g, st, f, l = data["gate"], data["stop_hook"], data["features"], data["lessons"]
     print(f"# Run statistics: last {data['days']} days ({data['events']} events, {data['sessions']} sessions)")
     print(f"gate: {g['runs']} runs · {g['failed']} failed" + (f" ({g['fail_rate']:.0%})" if g["runs"] else "")
-          + f" · {g['skipped']} skipped (unchanged)" + (f" · median {g['median_seconds']}s" if g["median_seconds"] is not None else ""))
+          + f" · {g['skipped']} skipped (unchanged)"
+          + (f" · {g['flaky']} flaky" if g.get("flaky") else "")
+          + (f" · median {g['median_seconds']}s" if g["median_seconds"] is not None else ""))
     for c, n in g["fails_by_command"].items():
         print(f"  {n}× failed: {c}")
     print(f"stop hook: {st['blocked']} blocked · {st['released_red']} released without a passing gate")

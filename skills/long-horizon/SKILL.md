@@ -27,6 +27,7 @@ Script: `python3 .agents/skills/long-horizon/scripts/memory.py` — run `<comman
 5. Run the test suite. Red with no explanation in the digest → fix that first.
 
 ## 2. Pick and contract ONE unit of work
+For a single-session task with no open tasks, skip `task open`, `feature add`, and `progress` — implement, run `memory.py gate`, and end with `memory.py evidence --brief`. Use the full loop below for multi-session work or when recording criteria before code.
 1. `memory.py task open --title "..." --source "user chat|issue #12" [--feature F-003] [--scope "src/billing/**"]` → prints `T-000N`. When `--scope` is set, the gate warns on changes outside the allowed globs. If files of another author are a part of the task (for example the checks that the `evaluator` subagent wrote), add them with a reason: `memory.py task scope --id T-000N --scope "tests/probe_*.py" --note "checks of the evaluator"`. The evidence shows each glob that came after `task open`, with its reason. Do not make the scope wider to hide a change that the task did not ask for.
 2. If it is a feature, it must have acceptance criteria agreed **before** coding (the "sprint contract"):
    `memory.py feature add --id F-003 --desc "..." --criterion "POST /refresh returns 401 for reused token" --criterion "..." --test-file tests/test_refresh.py`
@@ -40,23 +41,24 @@ Script: `python3 .agents/skills/long-horizon/scripts/memory.py` — run `<comman
 4. Optional, for parallel or risky work: `memory.py task worktree --id T-000N` creates an isolated branch and directory. Work there, with `AGENT_MEMORY_DIR` set to the main checkout's `.agent-memory` (the command prints it) so all workers share one memory.
 
 ## 3. While working
-- One unit at a time: implement → verify → commit. Leave short notes for a future you: `memory.py task note --id T-000N --note "migration written, tests pending"`.
+- One unit at a time: implement → verify → commit. Leave short notes for a future you, including **approaches rejected and why** (mini-ADR) so the next session does not retry a dead end: `memory.py task note --id T-000N --note "migration written; rejected trigger approach because X"`.
 - Link what you produce: `task link --id T-000N --link commit:<sha>` / `pr:<url>` / `lesson:<key>`.
 - A feature the evaluator failed 3× in a row is reported as **stuck** in the digest. Stop retrying it and set its task to `needs-human` with the open failures.
 - If you need a decision, credentials or access: `task status --status needs-human --note "<exact question>"`, then stop that task.
 
 ## 4. Done
-0. If the gate reports a risk rule (`risk rule ... matched`), tell the user which lines matched. Do not try to waive it: a person runs `memory.py risk waive` after the review.
-0. If `gate.json` has a `"mutation_command"`, run `memory.py mutants` before you ask for the evaluator: a mutant that lives is a wrong version of your change that your tests accept. Add the test that catches it.
-0. Write the test before the fix. If the test is in a file that the fix changes, save it first as a patch (`git diff > /tmp/test.patch`) and give it to `memory.py repro --test-patch /tmp/test.patch --expect "<text of the failure>"`.
-0. A check for `memory.py repro` or `memory.py counterexample` must import the code relative to the current directory. A check with an absolute path to the code, or with an installed copy of the package, tests the current code in the two runs.
-0. Run the completion gate: `memory.py gate` (commands in `.agent-memory/gate.json`; it is skipped when nothing changed since the last pass; it fails when the file has no commands, because nothing was checked). In Claude Code an optional Stop hook enforces it.
-1. Run the `evaluator` skill (separate context). Only the evaluator, a human or CI marks a feature as passing:
+For a single-session task with no open tasks or recorded features, run the gate (step 5) and finish with `memory.py evidence --brief`.
+1. If the gate reports a risk rule (`risk rule ... matched`), tell the user which lines matched. Do not try to waive it: a person runs `memory.py risk waive` after the review.
+2. If `gate.json` has a `"mutation_command"`, run `memory.py mutants` before you ask for the evaluator: a mutant that lives is a wrong version of your change that your tests accept. Add the test that catches it.
+3. Write the test before the fix. If the test is in a file that the fix changes, save it first as a patch (`git diff > /tmp/test.patch`) and give it to `memory.py repro --test-patch /tmp/test.patch --expect "<text of the failure>"`.
+4. A check for `memory.py repro` or `memory.py counterexample` must import the code relative to the current directory. A check with an absolute path to the code, or with an installed copy of the package, tests the current code in the two runs.
+5. Run the completion gate: `memory.py gate` (commands in `.agent-memory/gate.json`; it is skipped when nothing changed since the last pass; it fails when the file has no commands, because nothing was checked). In Claude Code an optional Stop hook enforces it.
+6. Optional, when working with recorded features: run the `evaluator` skill (separate context). Only the evaluator, a human or CI marks a feature as passing:
    `memory.py feature pass --id F-003 --evidence "<tests/commands seen>" --verified-by evaluator`
    If `.agent-memory/config.json` sets `"evaluator_runs"` > 1 (or `"auto"`), record independent evaluator runs with `memory.py feature vote --id F-003 --verdict PASS|FAIL|UNKNOWN --evidence "..."` (`PASS` needs unanimity on the current code).
-2. `memory.py task status --id T-000N --status done`
-3. `memory.py progress --task T-000N --done "<what changed>" --next "<next concrete step>"`
-4. Commit `.agent-memory/` together with the code.
+7. `memory.py task status --id T-000N --status done` (when a task is open).
+8. `memory.py progress --task T-000N --done "<what changed>" --next "<next concrete step>"` (when a task is open).
+9. Commit `.agent-memory/` together with the code.
 
 ## New multi-session project
 `memory.py init` → expand the request into small, testable features, each with criteria → show the list to the user before implementing.
