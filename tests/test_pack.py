@@ -4870,7 +4870,7 @@ class AntigravityPluginTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
 
-            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PLUGIN_DATA=str(tmp / "plugin_data"))
             self.assertEqual(run([INST, "global"], home, env=env).returncode, 0)
             agy_hook = home / ".gemini/config/plugins/ai-quality-pack/hooks/aqp_agy_hook.py"
 
@@ -4924,6 +4924,119 @@ class AntigravityPluginTests(unittest.TestCase):
                 "cwd": str(repo), "conversationId": "c1", "terminationReason": "USER_CANCELED", "continuationActive": False,
             }), env=env).stdout)
             self.assertEqual(stop_cancel, {})
+
+    def test_antigravity_stop_hook_does_not_loop_without_continuation_flag(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            home, repo, pdata = tmp / "home", tmp / "repo", tmp / "plugin_data"
+            home.mkdir()
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+            self.assertEqual(run([MEM, "init"], repo).returncode, 0)
+            before_status = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+
+            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PLUGIN_DATA=str(pdata))
+            self.assertEqual(run([INST, "global"], home, env=env).returncode, 0)
+            agy_hook = home / ".gemini/config/plugins/ai-quality-pack/hooks/aqp_agy_hook.py"
+            transcript = tmp / "transcript.jsonl"
+            transcript.write_text(json.dumps({
+                "step_index": 10, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-29T17:00:00Z",
+            }) + "\n", encoding="utf-8")
+
+            # Missing gate.json blocks once even when continuationActive stays False on the follow-up stop
+            stop1 = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0,
+            }), env=env).stdout)
+            self.assertEqual(stop1["decision"], "continue")
+            self.assertIn("Nothing was checked", stop1["reason"])
+            self.assertTrue((pdata / "agy-stop-state.json").is_file())
+
+            stop2 = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0,
+            }), env=env).stdout)
+            self.assertEqual(stop2, {})
+            self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout, before_status)
+
+            # A new user turn resets the local stop guard so it blocks once again
+            with transcript.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 11, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-29T17:01:00Z",
+                }) + "\n")
+            stop3 = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0,
+            }), env=env).stdout)
+            self.assertEqual(stop3["decision"], "continue")
+            stop4 = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0,
+            }), env=env).stdout)
+            self.assertEqual(stop4, {})
+
+            # executionNum > 0 signals continuation even when continuationActive is False
+            with transcript.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 12, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-29T17:02:00Z",
+                }) + "\n")
+            stop_exec = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 1,
+            }), env=env).stdout)
+            self.assertEqual(stop_exec, {})
+
+            # Additional documented terminal reasons exit cleanly and clear pending local stop state
+            with transcript.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 13, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-29T17:03:00Z",
+                }) + "\n")
+            self.assertEqual(json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                "terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+            }), env=env).stdout)["decision"], "continue")
+            for reason in ("TERMINAL_STEP_TYPE", "TERMINAL_CUSTOM_HOOK", "INJECTED_RESPONSE"):
+                res = json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                    "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                    "terminationReason": reason, "continuationActive": False,
+                }), env=env).stdout)
+                self.assertEqual(res, {}, reason)
+            # Local state was cleared by terminal reason, so same turn can block once again if restarted
+            self.assertEqual(json.loads(run([agy_hook, "stop"], repo, stdin=json.dumps({
+                "cwd": str(repo), "conversationId": "c-loop", "transcriptPath": str(transcript),
+                "terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+            }), env=env).stdout)["decision"], "continue")
+
+    def test_global_upgrade_replaces_modified_antigravity_hooks_and_reports_up_to_date(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "USERPROFILE": home}
+            self.assertEqual(run([INST, "global"], home, env=env).returncode, 0)
+            up_clean = run([INST, "global", "--upgrade"], home, env=env)
+            self.assertEqual(up_clean.returncode, 0)
+            plugin = Path(home) / ".gemini/config/plugins/ai-quality-pack"
+            self.assertIn(f"ok (up to date): {plugin / 'hooks/gate_on_stop.py'}", up_clean.stdout)
+            self.assertNotIn(f"skip (exists): {plugin / 'hooks/gate_on_stop.py'}", up_clean.stdout)
+
+            (plugin / "hooks/gate_on_stop.py").write_text("# old gate\n", encoding="utf-8")
+            (plugin / "hooks/aqp_agy_hook.py").write_text("# old adapter\n", encoding="utf-8")
+            up_dirty = run([INST, "global", "--upgrade"], home, env=env)
+            self.assertEqual(up_dirty.returncode, 0)
+            self.assertEqual(
+                (plugin / "hooks/gate_on_stop.py").read_bytes(),
+                (PACK / "templates/.claude/hooks/gate_on_stop.py").read_bytes(),
+            )
+            self.assertEqual(
+                (plugin / "hooks/aqp_agy_hook.py").read_bytes(),
+                (PACK / "templates/antigravity/hooks/aqp_agy_hook.py").read_bytes(),
+            )
+            backups = list((plugin / "hooks/.backup").glob("*/gate_on_stop.py"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), "# old gate\n")
 
 
 class OwnCodeTests(unittest.TestCase):

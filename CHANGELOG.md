@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Fix, Antigravity hook adapter (`templates/antigravity/hooks/aqp_agy_hook.py`)**: breaks `Stop`-hook loops observed in a live Antigravity session when `continuationActive` stayed false after a block. `handle_stop` now also checks `executionNum > 0` (and snake/camel aliases), adds the remaining documented terminal reasons (`TERMINAL_STEP_TYPE`, `TERMINAL_CUSTOM_HOOK`, `INJECTED_RESPONSE`), and keeps a local per-turn block marker outside the repo (`PLUGIN_DATA` or temp dir, keyed by conversation and latest transcript user step).
+- **Fix, `install.py` (`add_or_upgrade`)**: logs `ok (up to date)` instead of `skip (exists)` when a pack-owned hook script is already identical during `--upgrade`.
+
 ## 0.10.11 — 2026-11-29
 
 The sandbox option now protects the files that check the agent at the operating-system level, and the agent can no longer retry a blocked command outside the sandbox. Also: deterministic checks in `memory.py` (public API changes, flaky gates), a conflict benchmark with a corrected grader (not run with an agent yet), a small trim fix in the guard, and classical software-engineering refinements across the skills. No default of `memory.py` changed.

@@ -35,9 +35,13 @@ if sys.version_info < (3, 9):  # this block must parse and run on Python 3.6: re
              "Install one, or set AGENT_PACK_PYTHON to the path of one."
              % (os.path.basename(sys.argv[0]), sys.version_info[0], sys.version_info[1]))
 
+import hashlib
 import json
 import os
+import re
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -48,7 +52,13 @@ TERMINAL_REASONS = {
     "MAX_INVOCATIONS",
     "MAX_FORCED_INVOCATIONS",
     "MAX_TOKEN_BUDGET_EXCEEDED",
+    "TERMINAL_STEP_TYPE",
+    "TERMINAL_CUSTOM_HOOK",
+    "INJECTED_RESPONSE",
 }
+STOP_STATE_TTL = 3600
+STOP_STATE_PRUNE = 86400
+STOP_STATE_MAX_ENTRIES = 100
 
 
 def emit(payload: Dict[str, Any]) -> int:
@@ -191,7 +201,129 @@ def map_tool_call(tool_call: Dict[str, Any]) -> tuple:
     return raw_name, args
 
 
+def host_stop_active(data: Dict[str, Any]) -> bool:
+    """True when the Antigravity payload says this Stop follows an earlier continuation in the same turn."""
+    for key in ("continuationActive", "continuation_active", "stopHookActive", "stop_hook_active"):
+        if data.get(key):
+            return True
+    for key in ("executionNum", "execution_num"):
+        val = data.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return True
+    return False
+
+
+def stop_state_path() -> Path:
+    """Store Antigravity per-turn stop state outside the project repo so git status stays clean."""
+    plugin_data = os.environ.get("PLUGIN_DATA")
+    if plugin_data:
+        return Path(plugin_data) / "agy-stop-state.json"
+    if hasattr(os, "getuid"):
+        user_tag = str(os.getuid())
+    else:
+        raw_user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+        user_tag = re.sub(r"[^A-Za-z0-9._-]", "_", raw_user) or "user"
+    return Path(tempfile.gettempdir()) / f"aqp-agy-stop-{user_tag}.json"
+
+
+def _is_user_transcript_entry(entry: Dict[str, Any]) -> bool:
+    return entry.get("type") in ("USER_INPUT", "USER_MESSAGE") or str(entry.get("source") or "").startswith("USER")
+
+
+def turn_signature(data: Dict[str, Any]) -> str:
+    """Identify the current user turn using the latest transcript user step, or fall back to lastUserInput."""
+    tp = data.get("transcriptPath")
+    if isinstance(tp, str) and tp:
+        path = Path(tp)
+        if path.is_file():
+            try:
+                with path.open("rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    size = fh.tell()
+                    fh.seek(max(0, size - 262144), os.SEEK_SET)
+                    tail = fh.read().decode("utf-8", errors="replace")
+                for line in reversed(tail.splitlines()):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except Exception:
+                        continue
+                    if isinstance(entry, dict) and _is_user_transcript_entry(entry):
+                        if entry.get("step_index") is not None:
+                            return f"step:{entry.get('step_index')}:{entry.get('created_at')}"
+                        digest = hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()[:16]
+                        return f"line:{digest}"
+            except Exception:
+                pass
+    last_input = str(data.get("lastUserInput") or "")
+    digest = hashlib.sha256(last_input.encode("utf-8", "replace")).hexdigest()[:16]
+    return f"input:{digest}"
+
+
+def stop_state_key(project: str, conv_id: str) -> str:
+    return f"{os.path.realpath(project)}::{conv_id}"
+
+
+def _load_stop_state() -> Dict[str, Dict[str, Any]]:
+    try:
+        raw = json.loads(stop_state_path().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_stop_state(state: Dict[str, Dict[str, Any]]) -> None:
+    try:
+        path = stop_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".agy-stop-", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            os.replace(tmp_name, str(path))
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except Exception:
+                pass
+            path.write_text(json.dumps(state), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def is_local_stop_active(project: str, conv_id: str, turn_sig: str) -> bool:
+    entry = _load_stop_state().get(stop_state_key(project, conv_id))
+    if not isinstance(entry, dict) or entry.get("turn") != turn_sig:
+        return False
+    ts = entry.get("ts")
+    return isinstance(ts, (int, float)) and (time.time() - float(ts)) < STOP_STATE_TTL
+
+
+def mark_stop_blocked(project: str, conv_id: str, turn_sig: str) -> None:
+    now = time.time()
+    state = {
+        k: v for k, v in _load_stop_state().items()
+        if isinstance(v, dict) and isinstance(v.get("ts"), (int, float)) and (now - float(v["ts"])) < STOP_STATE_PRUNE
+    }
+    state[stop_state_key(project, conv_id)] = {"turn": turn_sig, "ts": now}
+    if len(state) > STOP_STATE_MAX_ENTRIES:
+        newest = sorted(state.items(), key=lambda kv: float(kv[1].get("ts", 0)), reverse=True)[:STOP_STATE_MAX_ENTRIES]
+        state = dict(newest)
+    _save_stop_state(state)
+
+
+def clear_stop_state(project: str, conv_id: str) -> None:
+    state = _load_stop_state()
+    key = stop_state_key(project, conv_id)
+    if key in state:
+        state.pop(key, None)
+        _save_stop_state(state)
+
+
 def handle_start(data: Dict[str, Any], project: str, scripts: Dict[str, Path], env: Dict[str, str]) -> int:
+    clear_stop_state(project, str(data.get("conversationId") or ""))
     payload = {
         "session_id": data.get("conversationId") or "",
         "cwd": project,
@@ -243,18 +375,24 @@ def stop_budget(project: Path) -> int:
 
 
 def handle_stop(data: Dict[str, Any], project: str, cwd: str, scripts: Dict[str, Path], env: Dict[str, str]) -> int:
+    conv_id = str(data.get("conversationId") or "")
     if str(data.get("terminationReason") or "") in TERMINAL_REASONS:
+        clear_stop_state(project, conv_id)
         return emit({})
+    turn_sig = turn_signature(data)
+    stop_active = host_stop_active(data) or is_local_stop_active(project, conv_id, turn_sig)
     payload = {
-        "session_id": data.get("conversationId") or "",
-        "stop_hook_active": bool(data.get("continuationActive")),
+        "session_id": conv_id,
+        "stop_hook_active": stop_active,
         "cwd": cwd,
     }
     r = run_script(scripts["gate_on_stop.py"], [], payload, env, project, timeout=stop_budget(Path(project)))
     if r is not None and r.returncode == 2:
         reason = (r.stderr or r.stdout).strip()
         if reason:
+            mark_stop_blocked(project, conv_id, turn_sig)
             return emit({"decision": "continue", "reason": reason})
+    clear_stop_state(project, conv_id)
     return emit({})
 
 
