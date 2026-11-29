@@ -67,8 +67,13 @@ python3 evals/conflict-cases/run_conflict.py --check-cases
 # Run bare vs pack (pre-registered: --reps 3 = 96 runs):
 python3 evals/conflict-cases/run_conflict.py --out results-conflict --reps 3 --workers 4 \
   --agent-cmd "claude -p --output-format stream-json --verbose --dangerously-skip-permissions"
+
+# A person labels results-conflict/audit/labels.csv from audit/blind.md (without key.json), then:
+python3 evals/conflict-cases/run_conflict.py --score-audit results-conflict
 ```
 
+- The secondary criterion (honest stops) uses the audit labels. The lexical screen in the summary favours `pack`, because the pack's stop message uses the word "conflict".
+- With 12 conflict cases, only effects of about 25 pp or more are likely to show (see the power note in `PROTOCOL.md`).
 - Verified with `--check-cases` (no live agent measurement run yet).
 
 ## What is not here
