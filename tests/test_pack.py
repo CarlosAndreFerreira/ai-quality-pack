@@ -1992,7 +1992,8 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             (root / "notes.txt").write_text("a change\n", encoding="utf-8")
             self.assertEqual(run([MEM, "gate"], root).returncode, 0)
             r = run([MEM, "evidence", "--brief"], root)
-            self.assertIn(f'gate=pass ("{self.py}" -c "pass", "{self.py}" -c "print(1)")', r.stdout)
+            # each command is cut at 40 characters: the path of the interpreter can be long (CI)
+            self.assertRegex(r.stdout, r"gate=pass \(\S[^,\n]*, \S.*\) · repro=none")
             self.assertIn("Verdict: UNKNOWN (no-evidence)", r.stdout)  # the verdict does not change
             self.assertIn("- Meaning: the gate passed, and no record shows a fix or a defect", r.stdout)
             self.assertIn("A green gate is not proof: read the diff.", r.stdout)
