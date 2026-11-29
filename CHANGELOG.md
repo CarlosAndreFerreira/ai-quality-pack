@@ -6,6 +6,19 @@ Corrections from the measurement of version 0.10.9 and a check of the code. The 
 
 Checked: 182 tests on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
 
+Deterministic checks in `memory.py`, a small trim fix in the guard, and classical software-engineering refinements across the skills. No default of `memory.py` changed. Checked by unit tests; not measured with a live agent yet.
+
+- **`memory.py` public API stability check (`evidence`, `evidence --brief`)**: inspects changed tracked Python files via `ast` and reports removed public functions/methods or changed signatures/defaults (ignoring private `_` symbols, brand-new additions, annotations, and test files).
+- **`memory.py` flaky gate detector (`gate`, `stats`, `evidence`)**: records the workspace hash on command failures so a subsequent pass with the exact same workspace hash logs `flaky`, emits `gate WARNING: flaky check`, increments `gate.flaky` in `stats`, and flags it in `evidence` / `evidence --brief`.
+- **Guard**: `check_shell_tests` now passes `has_append_to_tracked` through `_shown(...)` so long append commands with skip markers keep their trailing path in the block message.
+- **Skills (`long-horizon`, `tdd-loop`, `plan-before-code`, `aqp-code-review`, `triage`, `aqp-security-review`)**: aligned `long-horizon/SKILL.md` with the single-session lightweight default (plus sequential step numbering and rejected-approach mini-ADR notes), and incorporated characterization tests, oracle independence, equivalence-partition boundaries, negative criteria / rollback safety, specification-by-example questions, and TOCTOU / trust-boundary checks.
+
+## 0.10.10 — 2026-11-29
+
+Corrections from the measurement of version 0.10.9 and a check of the code. The guard no longer blocks a new test with a skip decorator, and it blocks each form of inline code on a protected file. The short evidence block names the commands of the gate. The README and the review command no longer give the evaluator as the default reviewer. No default of `memory.py` changed. Not measured with an agent.
+
+Checked: 182 tests on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
+
 - **Fix, guard: a new Python test with a skip decorator is not blocked.** The guard counted the skip markers of a test file, so a new test with `@pytest.mark.skipif(sys.version_info < (3, 8))` was blocked as "turns off an existing test": the 3 blocks of the guard in the measurement of version 0.10.9 were of this kind and of an import. A skip decorator on a new function no longer counts. A skip on an existing test, a skip on a class, and a skip on a renamed test are still blocked.
 - **Fix, guard: code from the command line that writes a protected file is blocked in each form.** `python3 -W ignore -c "..."` and `node --eval="..."` on the gate file passed; only `python -c` was blocked. The guard now uses the same test as its part for tests. This is coherence, not a security bound: a script that the agent writes in another file still passes (SECURITY.md).
 - **The block messages of the guard keep the end of a long command**, where the file name usually is, in place of its first 120 characters. A block for a skip appended to a test names the part of the command, not the start of the whole command.

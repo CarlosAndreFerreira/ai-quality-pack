@@ -615,7 +615,7 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
                     return _shown(part)
     if has_append_to_tracked and SKIP_RE.search(cmd):
-        return has_append_to_tracked
+        return _shown(has_append_to_tracked)
     return ""
 
 

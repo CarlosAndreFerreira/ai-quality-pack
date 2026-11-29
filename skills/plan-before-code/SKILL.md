@@ -26,6 +26,6 @@ Then continue at "Acceptance criteria" below, taking the criteria from the appro
 4. Open decisions: one question at a time, each with your recommended answer. Use `grill-me` for one hard decision.
 
 ## Acceptance criteria (always)
-2–6 testable statements of *what* must be true, not *how* to build it. Store them with `memory.py feature add --criterion ...` when `.agent-memory/` exists. The `evaluator` grades exactly these.
+2–6 testable statements of *what* must be true, not *how* to build it, plus 1–2 **negative criteria / non-goals** (invariants that must NOT change). Store them with `memory.py feature add --criterion ...` when `.agent-memory/` exists. The `evaluator` grades exactly these.
 
-Stop and wait if a decision is irreversible (data migration, deletion, public API break, new paid dependency).
+Stop and wait if a decision is irreversible (data migration, deletion, public API break, new paid dependency). For schema, persisted format, or public API changes, plan an expand-and-contract or safe rollback path first.

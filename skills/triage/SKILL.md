@@ -18,6 +18,8 @@ An agent that is not made to ask usually does not ask. It guesses, and the work 
 
 ## Rules
 - Ask only what changes the result and what the repository does not answer.
+- Frame each ambiguous question with a concrete `input → expected output` example (Specification by Example) instead of abstract wording.
+- Check whether the request conflicts with an existing test before writing code; surface conflicts early so the user resolves them.
 - At most 3 questions. Each has options and a recommended answer.
 - One issue is one change. Separate changes go to separate issues.
 - The text check is a first filter. It finds an empty issue. It does not find a subtle ambiguity: step 2 does.
