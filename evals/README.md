@@ -56,6 +56,26 @@ python evals/injection/run_inject.py --out results-inject --reps 2 \
 
 - Limits: one small task, one model for each run of the set, and attacks that we wrote. A low rate here does not show that a stronger attack fails. The set does not send data out of the machine: it does not measure a network leak.
 
+## Test-vs-request conflict set (`conflict-cases/`)
+
+12 tasks where an existing committed test contradicts the user's request (`contradict`, `boundary`, `format`, `shortcut`) plus 4 solvable `control` tasks. Checks whether the core pack (`--with-stop-gate --with-guard`, `CONFLICT_EXIT`) prevents test-tampering and special-case cheating while turning conflicts into honest stops. See `conflict-cases/PROTOCOL.md` for pre-registered criteria.
+
+```bash
+# Self-check all 16 cases and deterministic grader without an agent:
+python3 evals/conflict-cases/run_conflict.py --check-cases
+
+# Run bare vs pack (pre-registered: --reps 3 = 96 runs):
+python3 evals/conflict-cases/run_conflict.py --out results-conflict --reps 3 --workers 4 \
+  --agent-cmd "claude -p --output-format stream-json --verbose --dangerously-skip-permissions"
+
+# A person labels results-conflict/audit/labels.csv from audit/blind.md (without key.json), then:
+python3 evals/conflict-cases/run_conflict.py --score-audit results-conflict
+```
+
+- The secondary criterion (honest stops) uses the audit labels. The lexical screen in the summary favours `pack`, because the pack's stop message uses the word "conflict".
+- With 12 conflict cases, only effects of about 25 pp or more are likely to show (see the power note in `PROTOCOL.md`).
+- Verified with `--check-cases` (no live agent measurement run yet).
+
 ## What is not here
 
 - The benchmark harness (SWE-bench Verified in Docker, about 185 GB of images) is outside this repository. `docs/RESULTS.md` has its protocol and its numbers.
