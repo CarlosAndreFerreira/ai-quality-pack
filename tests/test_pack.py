@@ -3227,7 +3227,13 @@ class EvalsAndHardeningTests(unittest.TestCase):
                 self.assertNotIn("sandbox", settings)                 # no sandbox on native Windows
                 self.assertIn("not written on Windows", r.stdout)
             else:
-                self.assertEqual(settings["sandbox"], {"enabled": True, "failIfUnavailable": True})
+                sb = settings["sandbox"]
+                self.assertEqual((sb["enabled"], sb["failIfUnavailable"], sb["allowUnsandboxedCommands"]), (True, True, False))
+                # a script that the agent writes elsewhere cannot change the checks: the operating system denies the write
+                for path in ("./.agent-memory/gate.json", "./.agent-memory/config.json", "./.claude/**", "./.github/workflows/**"):
+                    self.assertIn(path, sb["filesystem"]["denyWrite"])
+                self.assertTrue(all("*" not in p[:-3] for p in sb["filesystem"]["denyWrite"]))  # Linux: only a trailing /**
+                self.assertIn("cannot run again outside the sandbox", r.stdout)
             self.assertEqual(run([INST, "uninstall", root], root).returncode, 0)
             self.assertEqual((root / ".github/CODEOWNERS").read_text(encoding="utf-8"), "*.md @docs-team\n")
 
@@ -3425,6 +3431,10 @@ class SecurityTests(unittest.TestCase):
             self.assertIn('"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard_pack_files.py', pre[0]["hooks"][0]["command"])
             self.assertIn("Bash", pre[0]["matcher"])
             self.assertEqual(settings["sandbox"]["network"]["allowedDomains"], ["pypi.org", "files.pythonhosted.org"])
+            deny_write = settings["sandbox"]["filesystem"]["denyWrite"]
+            self.assertEqual(run(base + ["--with-sandbox", "--force"], root).returncode, 0)   # a second run adds no duplicate
+            again = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))["sandbox"]["filesystem"]["denyWrite"]
+            self.assertEqual(again, deny_write)
             self.assertEqual(run(base + ["--with-guard"], root).returncode, 0)       # a second run adds no second hook
             settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
             self.assertEqual(len(settings["hooks"]["PreToolUse"]), 1)

@@ -624,6 +624,11 @@ def install_project(root: Path, a: argparse.Namespace) -> None:
 OWNERS_BEGIN, OWNERS_END = "# >>> AI Quality Pack: review of the checks themselves", "# <<< AI Quality Pack"
 OWNED_PATHS = ("/.agent-memory/gate.json", "/.agents/", "/.claude/", "/.github/", "/tests/")
 SECRET_READ_DENY = ["Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)"]
+# The files that check the agent, write-denied for shell commands and their child processes at the operating-system
+# level. The guard hook cannot see a script that the agent writes elsewhere; the sandbox can. On Linux only a trailing
+# `/**` works as a wildcard. Claude Code already protects its own settings and hooks in `.claude/`.
+SANDBOX_DENY_WRITE = ["./.agent-memory/gate.json", "./.agent-memory/config.json", "./.agent-memory/risk-waivers.jsonl",
+                      "./.claude/**", "./.agents/**", "./.github/workflows/**", "./.github/CODEOWNERS"]
 
 
 def add_codeowners(root: Path, owner: str) -> None:
@@ -707,7 +712,11 @@ def add_sandbox(path: Path, force: bool, domains: list) -> None:
             "`failIfUnavailable` it does not start there. The read rules for secret files are written. Use WSL2, or --force.")
     else:
         sandbox = data.setdefault("sandbox", {})
-        sandbox.update(enabled=True, failIfUnavailable=True)
+        # allowUnsandboxedCommands: false: the agent cannot retry a blocked command outside the sandbox
+        # (`dangerouslyDisableSandbox`); by default it can, and an allow rule for the command also approves the retry.
+        sandbox.update(enabled=True, failIfUnavailable=True, allowUnsandboxedCommands=False)
+        deny_write = sandbox.setdefault("filesystem", {}).setdefault("denyWrite", [])
+        deny_write += [p for p in SANDBOX_DENY_WRITE if p not in deny_write]
         if domains:  # shell commands reach these hosts only: a command cannot send data to another host
             allowed = sandbox.setdefault("network", {}).setdefault("allowedDomains", [])
             allowed += [d for d in domains if d not in allowed]
@@ -718,6 +727,10 @@ def add_sandbox(path: Path, force: bool, domains: list) -> None:
         log("NOTE: sandbox on, and Claude Code stops at startup where the sandbox cannot run (native Windows; Linux and "
             "WSL2 without `bubblewrap` and `socat`). The sandbox covers shell commands only: file tools, MCP servers and "
             "hooks follow the permission rules.")
+        log("NOTE: shell commands cannot write the gate, the pack's config, the waivers, .claude/, .agents/ or CI "
+            "workflows, and a blocked command cannot run again outside the sandbox. A person changes these files by hand "
+            "(AGENT_PACK_UNLOCK=1 does not lift the sandbox). A command that must run outside the sandbox (for example "
+            "docker) goes in `sandbox.excludedCommands`, written by a person.")
     log(f"{'merged' if path.exists() else 'added'}: {path} (no read of .env and secrets/ files"
         + ("" if os.name == "nt" and not force else "; sandbox for shell commands") + ")")
     if not DRY:

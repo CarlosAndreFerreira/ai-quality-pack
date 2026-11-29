@@ -178,6 +178,9 @@ python3 ai-quality-pack/install.py project . --with-ci --codeowners @your-org/yo
 - The CI workflow has an `audit` job: `pip-audit` for Python dependencies and `npm audit` for JavaScript dependencies. The secret scan is part of the gate.
 - `--codeowners` adds CODEOWNERS lines for the gate file, the hooks, CI and the tests. It has an effect only with a branch protection rule that requires a review from code owners.
 - `--with-sandbox` writes Claude Code settings: no read of `.env` and `secrets/` files, and the sandbox for shell commands with `failIfUnavailable`. Claude Code then stops at startup where the sandbox cannot run. On native Windows the installer writes only the read rules.
+- The sandbox settings also set `allowUnsandboxedCommands: false`, so the agent cannot retry a blocked command outside the sandbox. They also list the gate, the pack's config, the waivers, `.claude/`, `.agents/` and the CI workflows in `sandbox.filesystem.denyWrite`. The operating system then denies these writes to shell commands and their child processes. This closes the gap of the guard hook: a script that the agent writes elsewhere cannot change these files.
+- A person changes these files by hand. `AGENT_PACK_UNLOCK=1` does not lift the sandbox. A command that must run outside the sandbox (for example `docker`) goes in `sandbox.excludedCommands`, written by a person.
+- Not covered: the tests. The guard hook protects tracked tests, but the sandbox does not, because the agent must be able to add tests.
 - The sandbox covers shell commands. File tools, MCP servers and hooks follow the permission rules.
 - The gate warns when the change removes or replaces lines of an existing test. New tests give no warning. In our runs the warning came for wrong patches (6 of 19) and for correct patches (5 of 23): it tells a person where to look, it does not show that the work is wrong.
 
