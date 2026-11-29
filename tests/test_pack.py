@@ -5099,6 +5099,31 @@ class OwnCodeTests(unittest.TestCase):
         self.assertEqual(local, [])  # CI copies this one file from the base branch; an import of a local module would not be there
 
 
+    def test_each_section_uses_only_the_sections_above_it(self):
+        # memory.py stays one file (CI copies it from the base branch), so its sections are its modules. They are in
+        # layers, from the utilities at the top to the command line at the end: a section uses only the sections above
+        # it, and a cycle between sections cannot come back. Move a shared helper up; do not call down.
+        import ast
+        src = MEM.read_text(encoding="utf-8")
+        marks = [(i + 1, m.group(1)) for i, l in enumerate(src.splitlines()) if (m := re.match(r"# -{10,} (.+)", l))]
+        self.assertGreaterEqual(len(marks), 15)
+
+        def rank(lineno):
+            return sum(1 for ln, _ in marks if ln <= lineno)
+
+        tree = ast.parse(src)
+        defined = {}
+        for node in tree.body:
+            targets = [node] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else getattr(node, "targets", [])
+            for t in targets:
+                name = getattr(t, "name", None) or getattr(t, "id", None)
+                if name:
+                    defined[name] = rank(node.lineno)
+        upward = sorted({f"{getattr(node, 'name', node.lineno)} uses {x.id} ({marks[defined[x.id] - 1][1]})"
+                         for node in tree.body for x in ast.walk(node)
+                         if isinstance(x, ast.Name) and defined.get(x.id, 0) > rank(node.lineno)})
+        self.assertEqual(upward, [], "a section uses a section below it")
+
 class EvalSelfTests(unittest.TestCase):
     def test_conflict_benchmark_cases_and_grader_self_check(self):
         r = run([PACK / "evals/conflict-cases/run_conflict.py", "--check-cases"], PACK)

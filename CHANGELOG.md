@@ -2,8 +2,21 @@
 
 ## Unreleased
 
-- **Fix, Antigravity hook adapter (`templates/antigravity/hooks/aqp_agy_hook.py`)**: breaks `Stop`-hook loops observed in a live Antigravity session when `continuationActive` stayed false after a block. `handle_stop` now also checks `executionNum > 0` (and snake/camel aliases), adds the remaining documented terminal reasons (`TERMINAL_STEP_TYPE`, `TERMINAL_CUSTOM_HOOK`, `INJECTED_RESPONSE`), and keeps a local per-turn block marker outside the repo (`PLUGIN_DATA` or temp dir, keyed by conversation and latest transcript user step).
+- **Fix, Antigravity hook adapter (`templates/antigravity/hooks/aqp_agy_hook.py`)**: breaks the `Stop`-hook loop seen in a live Antigravity session, where the hook blocked one turn 5 times because `continuationActive` stayed false after a block. `handle_stop` now keeps a block marker for each turn outside the repository (`PLUGIN_DATA` or the temp folder, keyed by the project, the conversation and the latest user step of the transcript), so the second stop of a turn is a stop after a block. It also reads the snake-case aliases of `continuationActive`, and it treats `TERMINAL_STEP_TYPE`, `TERMINAL_CUSTOM_HOOK` and `INJECTED_RESPONSE` as terminal reasons (these three are not in the Antigravity documentation). It does not read `executionNum`: the documentation calls it only a sequence number, and its example has `executionNum: 1` on a plain stop, so a rule `executionNum > 0` could release the gate at the first stop of each turn. A test checks that a first stop with `executionNum: 1` and a red gate is blocked.
 - **Fix, `install.py` (`add_or_upgrade`)**: logs `ok (up to date)` instead of `skip (exists)` when a pack-owned hook script is already identical during `--upgrade`.
+- **`memory.py` is in layers, with no cycle between its sections.** Before, 15 of its 20 sections formed one cycle of dependencies. For example, the run log called the gate, and the gate called the commands. The cause was 31 shared helpers and constants in a high section, such as `untracked_files`, `code_state_hash`, `workspace_hash`, `gate_config` and `load_config`.
+  - The shared helpers moved down, to two new sections: `workspace state and configuration` and `review state of a feature`.
+  - The command functions (`cmd_*` and their actions) moved to the top, above only the command-line parser.
+  - A new test fails when a section uses a section below it (the acyclic dependencies principle).
+  - The file stays one file, because CI copies it from the base branch.
+  - The change moves whole blocks only. The top-level code is the same (an `ast` comparison), and the help text of each subcommand is the same. Use `git diff --color-moved` to read it.
+
+## 0.10.12 — 2026-11-29
+
+A safety fix in the installer: a project install or an uninstall in the home folder now stops, unless `--force` is given. No default of `memory.py` changed.
+
+Checked: 185 tests on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
+
 - **`install.py project` and `install.py uninstall` refuse the home folder and the root of the file system**, unless `--force` is given. `install.py project .`, run from the home folder by mistake, wrote the global Claude Code settings (the sandbox, the hooks and the permission rules applied to every session), the subagents, and a `CLAUDE.md` that each project under home loads. `uninstall` there takes the global skills in `~/.claude/skills` for the project's skills and removes them. A folder under home is still a project. Checked by a unit test.
 
 ## 0.10.11 — 2026-11-29
