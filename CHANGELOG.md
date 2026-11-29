@@ -1,10 +1,6 @@
 # Changelog
 
-## 0.10.10 — 2026-11-29
-
-Corrections from the measurement of version 0.10.9 and a check of the code. The guard no longer blocks a new test with a skip decorator, and it blocks each form of inline code on a protected file. The short evidence block names the commands of the gate. The README and the review command no longer give the evaluator as the default reviewer. No default of `memory.py` changed. Not measured with an agent.
-
-Checked: 182 tests on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
+## Unreleased
 
 Deterministic checks in `memory.py`, a small trim fix in the guard, and classical software-engineering refinements across the skills. No default of `memory.py` changed. Checked by unit tests; not measured with a live agent yet.
 
