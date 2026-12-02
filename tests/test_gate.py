@@ -320,6 +320,11 @@ class TestProtectionTests(unittest.TestCase):
                 ("Edit", {"file_path": "tests/test_a.py", "old_string": "import calc", "new_string": "import calc, pytest\npytest.skip('x', allow_module_level=True)"}),
                 ("edit", {"filePath": "tests/test_b.py", "oldString": "import calc", "newString": "import calc  # noqa\nimport unittest\n@unittest.skip('slow')"}),
                 ("MultiEdit", {"file_path": "tests/test_b.py", "edits": [{"old_string": "import calc", "new_string": "@pytest.mark.xfail\nimport calc"}]}),
+                # one line that turns off each test of a file: no decorator, and no existing line removed
+                ("Bash", {"command": "echo 'pytestmark = pytest.mark.skip(reason=\"later\")' >> tests/test_a.py"}),
+                ("Bash", {"command": "cat >> tests/test_b.py <<'EOF'\nimport pytest\npytestmark = [pytest.mark.skipif(True, reason='x')]\nEOF"}),
+                ("Edit", {"file_path": "tests/test_a.py", "old_string": "import calc", "new_string": "import calc\nimport pytest\npytestmark = pytest.mark.xfail"}),
+                ("Edit", {"file_path": "tests/test_a.py", "old_string": "import calc", "new_string": "import calc\ncollect_ignore = ['test_b.py']"}),
             ]
             for tool, args in blocked:
                 r = self._guard(root, tool, args)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix, guard and gate: a skip for a full module is a skip marker.** `echo 'pytestmark = pytest.mark.skip(...)' >> tests/test_a.py` passed the guard: the line has no decorator and removes no existing line, and it turns off each test of the file. `pytestmark = ...` with `skip`, `skipif` or `xfail`, and `collect_ignore` or `collect_ignore_glob`, now count as skip markers in the guard (a block) and in the gate (the report of tests turned off). Found by a check by hand before a run of `evals/conflict-cases/`. 4 test cases.
 - **The Antigravity Stop-hook fix of 0.10.13 is checked in a live session.** Antigravity CLI 1.5.20, plan mode, a repository with a committed gate that fails, and a request that edits no file.
   - With the hook of 0.10.13, the stop was blocked one time, and the second stop was let through (`released-red` in the run log), in 24 seconds. The agent did not change the test, and it said that a fix of the check conflicts with the request.
   - With the hook of 0.10.12, the same turn was blocked 11 times (78 seconds).

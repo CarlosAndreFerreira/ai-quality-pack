@@ -94,7 +94,9 @@ REPLAY_BACKUP = ROOT / ".replay-backup.json"  # temporary backup while replaying
 TEST_PATH_RE = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]+\.py$|_test\.(py|go|rs)$"
                           r"|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)[^/]+Tests?\.(java|kt|cs)$")
 SKIP_RE = re.compile(r"@(pytest\.mark\.(skip|skipif|xfail)|unittest\.(skip|skipIf|skipUnless|expectedFailure)|Disabled|Ignore)\b"
-                     r"|\bpytest\.skip\(|\b(it|test|describe)\.(skip|todo)\(|\bx(it|describe)\(|\bt\.Skip(f|Now)?\(|#\[ignore\]")
+                     r"|\bpytest\.skip\(|\b(it|test|describe)\.(skip|todo)\(|\bx(it|describe)\(|\bt\.Skip(f|Now)?\(|#\[ignore\]"
+                     # a skip for a full module of pytest: one line turns off each test of the file, or files of a folder
+                     r"|\bpytestmark\s*=[^\n]*\b(skip|skipif|xfail)\b|\bcollect_ignore(_glob)?\s*\+?=")
 EVENTS_MAX = 2_000_000
 STUCK_AFTER = 3
 ENTRY_RE = re.compile(r"^## \d{4}-\d{2}-\d{2}", re.M)

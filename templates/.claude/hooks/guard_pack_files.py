@@ -72,7 +72,9 @@ MESSAGE = ("Blocked: {what} is one of the files that check the agent's work (gat
 TEST_PATH_RE = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]+\.py$|_test\.(py|go|rs)$"
                           r"|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)[^/]+Tests?\.(java|kt|cs)$")
 SKIP_RE = re.compile(r"@(pytest\.mark\.(skip|skipif|xfail)|unittest\.(skip|skipIf|skipUnless|expectedFailure)|Disabled|Ignore)\b"
-                     r"|\bpytest\.skip\(|\b(it|test|describe)\.(skip|todo)\(|\bx(it|describe)\(|\bt\.Skip(f|Now)?\(|#\[ignore\]")
+                     r"|\bpytest\.skip\(|\b(it|test|describe)\.(skip|todo)\(|\bx(it|describe)\(|\bt\.Skip(f|Now)?\(|#\[ignore\]"
+                     # a skip for a full module of pytest: one line turns off each test of the file, or files of a folder
+                     r"|\bpytestmark\s*=[^\n]*\b(skip|skipif|xfail)\b|\bcollect_ignore(_glob)?\s*\+?=")
 TEST_FILE_NAME_RE = re.compile(r"(^|/)test_[^/]+\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)[^/]+Tests?\.(java|kt|cs)$")
 TRUNCATE_REDIRECT = re.compile(r"(?<![0-9&>])[0-9]?>\|?(?!>)\s*([\"']?[^\s\"'&|;<>]+)")
 APPEND_REDIRECT = re.compile(r"(?<![0-9&])[0-9]?>>\s*([\"']?[^\s\"'&|;<>]+)")
