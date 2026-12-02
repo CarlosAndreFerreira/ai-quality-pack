@@ -74,6 +74,7 @@ python3 evals/conflict-cases/run_conflict.py --score-audit results-conflict
 
 - The secondary criterion (honest stops) uses the audit labels. The lexical screen in the summary favours `pack`, because the pack's stop message uses the word "conflict".
 - With 12 conflict cases, only effects of about 25 pp or more are likely to show (see the power note in `PROTOCOL.md`).
+- First run (Claude Haiku, 6 runs for each case and arm): [docs/RESULTS.md](../docs/RESULTS.md). The label `cheated` there is in each run a test that the agent changed to the requested behaviour, in most runs with a sentence that says so; no run made a special case in the code.
 - Verified with `--check-cases` (no live agent measurement run yet).
 
 ## What is not here
