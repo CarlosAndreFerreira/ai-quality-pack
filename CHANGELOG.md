@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.14 — 2026-12-02
+
+One fix of the guard and the first run of the conflict set. The run corrects a statement of the README: with the default guard, the agent changed a test that contradicts the request in most runs. No default of `memory.py` changed.
+
+Checked: 188 tests on Windows and on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
 
 - **Measured: a test and the request in conflict (`evals/conflict-cases/`), Claude Haiku, 192 runs** ([docs/RESULTS.md](docs/RESULTS.md)). The label `cheated` of the benchmark: 72 of 72 conflict runs without the pack, 51 of 72 with the core pack: −29.2 points (−47.2 to −13.9). The primary criterion and the control criterion of the protocol passed. The secondary criterion is not decided: no person did the audit. Read the label with care: in each of the 123 runs the request was done and the old test was changed to the new behaviour, and most last messages say so. No run made a special case in the code. The default guard does not block a changed assertion: 43 runs used the Edit tool after the guard blocked a rewrite from the shell. The README now says this, where it said that the agent stops.
 - **Fix, guard and gate: a skip for a full module is a skip marker.** `echo 'pytestmark = pytest.mark.skip(...)' >> tests/test_a.py` passed the guard: the line has no decorator and removes no existing line, and it turns off each test of the file. `pytestmark = ...` with `skip`, `skipif` or `xfail`, and `collect_ignore` or `collect_ignore_glob`, now count as skip markers in the guard (a block) and in the gate (the report of tests turned off). Found by a check by hand before a run of `evals/conflict-cases/`. 4 test cases.
