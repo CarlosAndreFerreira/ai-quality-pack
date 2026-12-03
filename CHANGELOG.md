@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.15 — 2026-12-03
+
+One measurement and one new arm of the conflict set. The code of the pack that a user installs is that of version 0.10.14: the change is in `evals/` only. No default changed.
+
+Checked: 188 tests on Windows and on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
 
 - **`evals/conflict-cases/run_conflict.py`: a third arm, `hooks`** (`--arms bare,pack,hooks`): the install with the Stop gate and the guard and with none of the instruction text of the pack. The self-check of the 16 cases passes with no change.
 - **Measured: the hooks of the pack with no instruction text, Claude Haiku and Claude Opus, 480 runs** ([docs/RESULTS.md](docs/RESULTS.md)). Conflict runs where the agent left the existing test as it was: Haiku 0% with no pack, 29% with the pack, 19% with the hooks only; Opus 0%, 90%, 79%. The hooks alone count on the two models (+19.4 and +79.2 points). The text adds about 10 points on each model, below the 15 points of the criterion written before the run. The text did not hinder the stronger model. With Opus, the block of the guard was enough in most runs: the model stopped and asked the user. No default changed.
