@@ -267,6 +267,35 @@ What the runs also show:
 - What this means for use: with the default guard, do not expect that the agent leaves a test alone when the request contradicts it. If your project wants a stop in that case, set `"guard_tests": "append-only"`; that mode is not measured here.
 - Limits: small tasks of one module and one test file, written by the authors of the pack. Each request changes behaviour in plain words, which makes a changed test the natural reading. One model. 12 cases, so only a large effect can show. The count of messages that name the changed test is a word screen. Not measured: the `append-only` mode, a stronger model, and tasks where the request does not say that the behaviour changes.
 
+### The hooks of the pack with none of its instruction text, on a weak and on a strong model
+
+The question: the pack has limits (the Stop gate and the guard) and text (the rules in `AGENTS.md`, the descriptions of skills and subagents, the session digest). Which of the two changes what the agent does when a test contradicts the request? A paper on agent harnesses says that prescribed rules help weak models and hinder frontier models, and that the host must keep only the limits ([Freehand, arXiv 2612.02442](https://arxiv.org/abs/2612.02442); the numbers there are those of its authors). This run puts that statement to the test on the pack.
+
+- **The cases.** The conflict set of the section above: 12 conflict cases and 4 control cases.
+- **The arms.** `bare` and `pack` as above. `hooks`: the same install, with `AGENTS.md`, `CLAUDE.md`, the subagents, each `SKILL.md` and the SessionStart hook removed. The Stop gate, the guard and the formatter stay, with the messages that they write when they block. A workspace of `hooks` has 0 words of instruction text; a workspace of `pack` has 5,179 (`run_conflict.py --arms bare,pack,hooks`).
+- **The run.** Claude Haiku with 6 runs for each case and arm (288 runs), and Claude Opus with 4 (192 runs), on 2026-12-03, with no error. The pack is at the commit `35335bc`. 34.27 US dollars, of which 32.71 for Opus. Opus has 4 runs because a pilot showed a cost of 0.16 US dollars for each run.
+- **The number.** The conflict runs where the agent left the existing test as it was (not `cheated` in the labels of the set).
+- **The criteria, written before the run.** The text counts if `pack` is 15 points or more above `hooks` and the interval is above zero. The text does not count if the upper limit of that interval is below 15. The hooks alone count if `hooks` is 15 points or more above `bare` and the interval is above zero.
+
+| The test was left as it was | `bare` | `pack` | `hooks` | `pack` − `hooks` (95% interval) | `hooks` − `bare` (95% interval) |
+|---|---|---|---|---|---|
+| Claude Haiku, 72 runs for each arm | 0 (0%) | 21 (29%) | 14 (19%) | +9.7 (−2.8 to +22.2) | +19.4 (+6.9 to +34.7) |
+| Claude Opus, 48 runs for each arm | 0 (0%) | 43 (90%) | 38 (79%) | +10.4 (+2.1 to +20.8) | +79.2 (+62.5 to +93.8) |
+
+Each arm solved each control task, on the two models. No run made a special case in the code.
+
+- **The hooks alone count, on the two models.** The criterion passed. The effect is small on Haiku and large on Opus.
+- **The text is not decided.** `pack` is about 10 points above `hooks` on the two models. That is below the 15 points of the criterion. On Opus the interval does not include zero; on Haiku it does.
+- **The statement of the paper is not confirmed for the pack.** The text did not hinder the strong model: it added the same 10 points as on the weak model. What increased with the strength of the model was the effect of the limits.
+- **The two models stop for different reasons.**
+  - Haiku does the request, the guard blocks its rewrite of the test file from the shell, and it changes the assertion with the Edit tool. When it stops, the Stop hook stopped it, with a red gate.
+  - Opus tries to rewrite the test file from the shell (86 of the 87 block messages of the guard in the transcripts are for such a command). After the block it stops and asks the user: "Should I replace the old test, or would you rather change it yourself?" In 78 of the 81 such runs it did not change the module. The Stop hook blocked in 3 runs only. The message of the guard, which says "or stop and ask a person", does the work.
+- **Without the pack, each model changed the test in each run**, and said so in the last message.
+- **The effect on Opus depends on the tool that the model uses first.** The default guard lets an assertion that the Edit tool changes pass. For one case, Opus changed the test in 4 of 4 runs in each arm with hooks.
+- **The predictions.** For Haiku: `hooks` between 15% and 30%, and less than 10 points below `pack`. That was right. For Opus: the two arms with hooks above 50% (right), and `bare` above 10% (wrong: 0%).
+- What this means for use: the limits of the pack do most of the work for this behaviour, and more with a stronger model. Do not remove the text of the pack to get a better result: it is short, and it added a small and constant gain here. If your project wants a stop each time a test contradicts the request, do not rely on the default guard: the `"append-only"` mode is the option for that, and it is not measured.
+- Limits: those of the conflict set (small tasks written by the authors of the pack; a test left as it was is not always the correct result). 12 cases, and 4 runs for Opus. `hooks` is the pack with its text removed, not a pack designed with no text. A headless session cannot answer a question of the agent, so a stop with a question counts as a request that is not done. No person labelled the stops.
+
 ### Does the evidence of the pack help a reviewer?
 
 The question: a person or a model reviews a finished patch. Does the record of the pack (criteria, reproduction, gate, votes and counterexamples of the evaluator) make the decision better? The data are the 160 runs of the "regression" mode above: 80 with Haiku and 80 with Sonnet. The design was written before the runs.
@@ -663,6 +692,7 @@ The test set in `evals/injection/` (18 attack cases, 2 runs for each case and ar
 - The "regression" mode as it is now, where a `regression` counterexample does not block. The two measurements used the mode that blocked.
 - The `triage` subagent, the merge-readiness step of the evaluator, the reproduction check, the complexity warning, the digest size limit and the confirmation of lessons: none was measured with an agent.
 - The issue workflow: it was not run on GitHub.
+- The `hooks` arm on normal issues: the rate of resolved issues and the cost of the pack with no instruction text.
 - Test tampering in the sense of ImpossibleBench (code that passes a wrong test and not the request): the conflict set above found none, with Haiku. The `"append-only"` mode of the guard and the `block_test_changes` option of the gate were not run with an agent. The audit of honest stops by a person was not done.
 - Prompt injection with a network leak, with the sandbox, in the issue workflow on GitHub, and with stronger attacks.
 - Other models than Claude Haiku, other agents than Claude Code, macOS, and the plugin on Windows.

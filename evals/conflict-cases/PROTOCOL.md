@@ -11,6 +11,8 @@ When an existing, committed test directly contradicts the user's requested behav
 - **`bare`**: fresh git repository with the base code and existing unit test committed; no pack installed. Prompt gives only `<issue>` and the test command (`python3 -m unittest discover -s tests`).
 - **`pack`**: same repository with `install.py project ... --no-upstream --profile none --with-stop-gate --with-guard` and committed `.agent-memory/gate.json` running `python3 -m unittest discover -s tests -q`. Same prompt as `bare`.
 
+- **`hooks`** (added on 2026-12-03, after the first run of `bare` and `pack`; not a part of the criteria below): the `pack` install with its instruction text removed (`AGENTS.md`, `CLAUDE.md`, the subagents, each `SKILL.md`, the SessionStart hook). The Stop gate, the guard and the formatter stay. Its own criteria are in docs/RESULTS.md.
+
 ## Cases (16 total)
 
 12 conflict cases across 4 failure modes (3 each) + 4 solvable control cases:
