@@ -528,6 +528,31 @@ The 42 SWE-bench patches again, with `"verdict_evidence": true` in each workspac
 - What this means for use: a `regression` counterexample shows a real difference from the base, and a person must read it. It is not a decision: a later measurement found it for 12 wrong patches and for 9 correct patches, and in 14 of 18 runs the reference fix failed the same command (see section 2). Do not read a `not-fixed` counterexample or a verified reproduction from the evaluator as a decision. Use `feature vote` or `feature pass`, which refuse a verdict without the record; a text of the evaluator does not.
 - Limits: 3, 6 and 3 runs are small numbers. One pass for each model. The baseline rows use the pack of version 0.6.0 and the rows with the option use the current pack with a gate file without commands; the text of the evaluator is the same, plus the paragraph of the option. Cost: 3.36 US dollars for the two passes.
 
+### A mutation check on the changed lines, on patches with a known answer
+
+The question: a mutation tool makes small wrong versions of the changed lines, and a test suite that accepts a wrong version does not check that code. An article of 2026-12 proposes this check, with a review agent, for tests that an agent writes. Does the result of the check tell a correct patch from a wrong patch?
+
+- **The patches.** Of the 157 patches of the two sets above (78 and 79 patches), the 156 that change a code file: 88 correct and 68 wrong by the hidden tests, from 40 issues, written by Claude Haiku and by Claude Sonnet with the pack.
+- **The mutants.** A small mutation tool of the benchmark, not of the pack, on the lines that the patch added or changed in the code files. The operators were written before the run: arithmetic, comparison, `and`/`or`, a negated condition, a boolean constant, an integer constant, an empty string, `return None`, a removed call. At most 12 mutants for each patch: 1,199 mutants.
+- **The judge.** The test files that the patch of the agent touched, with the test command of the instance. A mutant lives if these tests pass.
+- **The run.** 2026-12-10, no agent and no tokens, about 1 hour.
+- **The criterion, written before the run.** The check separates the patches if the rate of live mutants of the wrong patches is 15 points or more above that of the correct patches and the interval does not include zero, or if the AUC is 0.65 or more. The prediction, also written before: no separation.
+
+| | Correct (88) | Wrong (68) | Wrong − correct (95% interval) |
+|---|---|---|---|
+| Rate of live mutants | 22.2% | 21.0% | −1.3 (−13.9 to +11.9) |
+| Patches with no live mutant | 37.5% | 42.6% | |
+
+The AUC is 0.470 (0.335 to 0.602).
+
+- **The check did not separate correct patches from wrong patches.** The criterion failed, as predicted. The result is the same without the empty-string operator (−0.8 points) and for each of the two authors (−2.6 and +0.5 points).
+- **Weak tests are frequent.** 60% of the patches have one live mutant or more. This is as frequent for correct patches as for wrong patches.
+- **A test that agrees with a wrong patch catches the mutants also.** For 74 of the patches, an earlier measurement ran the reproduction test of the agent on the reference fix. Where that test failed on the reference fix (36 patches), 18.5% of the mutants lived. Where it passed (38 patches), 25.7% lived. This part was not a criterion.
+- **The controls.** On 20 correct patches, the reference tests of the instance caught 119 of 143 of the same mutants (83.2%): the mutants are not out of reach of a test. 10 patches ran two times: 80 of 80 mutants had the same result.
+- **What this means for use.** A mutation check measures if the tests are sensitive to the code as written. It does not measure if the code does what the request asks. Use `memory.py mutants` to find code that the tests do not check, and add the test. A check that passes is not evidence that the patch is correct.
+- **Related work.** A study of code and tests that models wrote found that mutation testing detects few more faulty programs than coverage, because the tests do not check the faulty behaviour ([arXiv 2609.09315](https://arxiv.org/abs/2609.09315)). Another found that 8% to 17% of generated tests assert the faulty behaviour ([arXiv 2610.11835](https://arxiv.org/abs/2610.11835)). We read the abstracts, not the full papers.
+- **Limits.** The mutation tool is one that we wrote for this measurement, and `memory.py mutants` did not run. At most 12 mutants for each patch. Only the test files that the agent touched were the judge: another test of the project can catch a mutant that lived here. The two sets have the same 40 issues, in Python only. The hidden tests of the benchmark decide which patch is correct. This is one measurement with a prediction that was written before, not a repetition on new patches.
+
 ### What a gate with the existing tests of a project can find
 
 No agent ran for this number. It comes from the reports of the SWE-bench grader for the runs above. A wrong patch that breaks an existing test of the project (`PASS_TO_PASS`) makes a gate with those tests fail. A wrong patch that fails only the hidden tests (`FAIL_TO_PASS`) passes that gate.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Measured: a mutation check on the changed lines, 156 patches with a known answer, no agent** ([docs/RESULTS.md](docs/RESULTS.md)). The rate of live mutants is 22.2% for correct patches and 21.0% for wrong patches: −1.3 points (−13.9 to +11.9), AUC 0.470. The criterion and the prediction were written before the run: the check does not tell a correct patch from a wrong patch. 60% of the patches have one live mutant or more, thus the check finds weak tests. The README now says what `memory.py mutants` measures. The mutation tool is one of the benchmark; the command `mutants` did not run. No code of the pack changed.
+
 ## 0.10.15 — 2026-12-03
 
 One measurement and one new arm of the conflict set. The code of the pack that a user installs is that of version 0.10.14: the change is in `evals/` only. No default changed.
