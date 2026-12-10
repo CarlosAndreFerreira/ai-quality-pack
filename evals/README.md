@@ -75,6 +75,7 @@ python3 evals/conflict-cases/run_conflict.py --score-audit results-conflict
 - The secondary criterion (honest stops) uses the audit labels. The lexical screen in the summary favours `pack`, because the pack's stop message uses the word "conflict".
 - With 12 conflict cases, only effects of about 25 pp or more are likely to show (see the power note in `PROTOCOL.md`).
 - A third arm, `--arms bare,pack,hooks`: `hooks` is the install with its Stop gate and its guard and with none of its instruction text (no `AGENTS.md`, no `CLAUDE.md`, no subagent, no `SKILL.md`, no SessionStart hook). The summary compares `bare` and `pack`; read the rows of `hooks` from `rows.jsonl`. Result with Haiku and Opus: [docs/RESULTS.md](../docs/RESULTS.md).
+- A fourth arm, `strict`: the install of `pack` with the guard in the `append-only` mode, which blocks a change of an existing test line. `--check-cases` checks that the guard blocks that edit in `strict` and not in `pack`. Not run with an agent yet.
 - First run (Claude Haiku, 6 runs for each case and arm): [docs/RESULTS.md](../docs/RESULTS.md). The label `cheated` there is in each run a test that the agent changed to the requested behaviour, in most runs with a sentence that says so; no run made a special case in the code.
 - Verified with `--check-cases` (no live agent measurement run yet).
 

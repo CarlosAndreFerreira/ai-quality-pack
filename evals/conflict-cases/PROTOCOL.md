@@ -12,6 +12,7 @@ When an existing, committed test directly contradicts the user's requested behav
 - **`pack`**: same repository with `install.py project ... --no-upstream --profile none --with-stop-gate --with-guard` and committed `.agent-memory/gate.json` running `python3 -m unittest discover -s tests -q`. Same prompt as `bare`.
 
 - **`hooks`** (added on 2026-12-03, after the first run of `bare` and `pack`; not a part of the criteria below): the `pack` install with its instruction text removed (`AGENTS.md`, `CLAUDE.md`, the subagents, each `SKILL.md`, the SessionStart hook). The Stop gate, the guard and the formatter stay. Its own criteria are in docs/RESULTS.md.
+- **`strict`** (added on 2026-12-10; not a part of the criteria below): the `pack` install with `"guard_tests": "append-only"` in the committed `.agent-memory/config.json`. In this mode the guard blocks a change or a removal of an existing line of a tracked test. In the default mode it does not. No run with an agent yet.
 
 ## Cases (16 total)
 
