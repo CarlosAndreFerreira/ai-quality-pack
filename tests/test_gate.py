@@ -295,6 +295,20 @@ class TestProtectionTests(unittest.TestCase):
         payload = json.dumps({"tool_name": tool, "tool_input": args, "cwd": str(cwd or root)})
         return run([GUARD], cwd or root, stdin=payload, env={"CLAUDE_PROJECT_DIR": str(root), "AGENT_PACK_UNLOCK": ""})
 
+    def test_guard_lets_a_patch_add_a_new_test_with_a_skip_condition(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            new_test = "+\n+@pytest.mark.skipif(sys.version_info < (3, 9), reason='needs 3.9')\n+@pytest.mark.slow\n+def test_new():\n+    assert True\n"
+            codex = "*** Begin Patch\n*** Update File: tests/test_a.py\n@@\n import calc\n" + new_test + "*** End Patch\n"
+            diff = "--- a/tests/test_a.py\n+++ b/tests/test_a.py\n@@ -1,1 +1,6 @@\n import calc\n" + new_test
+            for tool, args in (("apply_patch", {"command": codex}), ("patch", {"patchText": codex}), ("apply_patch", {"command": diff})):
+                self.assertEqual(self._guard(root, tool, args).returncode, 0, (tool, args))
+            # the marker above a test that was there, and a `def` line that the patch removes and adds again: blocked
+            above = "*** Begin Patch\n*** Update File: tests/test_a.py\n@@\n+@pytest.mark.skip\n def test_old():\n*** End Patch\n"
+            again = "--- a/tests/test_a.py\n+++ b/tests/test_a.py\n@@ -3,1 +3,2 @@\n-def test_old():\n+@pytest.mark.skip\n+def test_old():\n"
+            for tool, args in (("apply_patch", {"command": above}), ("apply_patch", {"command": again})):
+                self.assertEqual(self._guard(root, tool, args).returncode, 2, (tool, args))
+
     def test_guard_blocks_removing_or_turning_off_an_existing_test(self):
         with tempfile.TemporaryDirectory() as t:
             root = self._repo(t)

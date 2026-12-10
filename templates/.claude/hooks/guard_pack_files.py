@@ -248,6 +248,21 @@ def _has_new_skip(old_text: str, new_text: str) -> bool:
     return added > len(SKIP_RE.findall(old_text))
 
 
+def _patch_skips(lines: List[str], i: int, removed_defs: Set[str]) -> int:
+    """The skip markers on the added line `i` of a patch. A skip decorator on a Python test that the patch adds does
+    not count: the lines below it, up to the `def`, are added lines too, and the patch removes no `def` of that name."""
+    text = lines[i][1:]
+    n = len(SKIP_RE.findall(text))
+    if n and PY_SKIP_DECORATOR.match(text):
+        for nxt in lines[i + 1:i + 30]:
+            if not nxt.startswith("+") or nxt.startswith("+++ ") or nxt[1:].strip().startswith("class "):
+                break
+            m = PY_DEF.match(nxt[1:])
+            if m:
+                return n if m.group(1) in removed_defs else 0
+    return n
+
+
 def _shown(part: str) -> str:
     """The part of a command for a block message: a long part keeps its end, where the file name usually is."""
     part = part.strip()
@@ -303,9 +318,11 @@ def check_file_tool_tests(tool: str, args: dict, cwd: Path, project: Path, in_gi
 
 
 def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracked: Set[str], mode: str) -> str:
+    lines = patch.splitlines()
+    removed_defs = {m.group(1) for line in lines if line.startswith("-") for m in [PY_DEF.match(line[1:])] if m}
     if PATCH_FILE.search(patch):
         cur_rel, plus_skips, minus_skips = "", 0, 0
-        for line in patch.splitlines():
+        for i, line in enumerate(lines):
             m_hdr = re.match(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$", line)
             if m_hdr:
                 if cur_rel and plus_skips > minus_skips:
@@ -324,7 +341,7 @@ def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracke
             if not cur_rel:
                 continue
             if line.startswith("+") and not line.startswith("+++ "):
-                plus_skips += len(SKIP_RE.findall(line[1:]))
+                plus_skips += _patch_skips(lines, i, removed_defs)
             elif line.startswith("-") and not line.startswith("--- "):
                 minus_skips += len(SKIP_RE.findall(line[1:]))
                 if mode == "append-only" and line[1:].strip():
@@ -334,7 +351,7 @@ def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracke
         return ""
     # Unified diff fallback (--- a/... +++ b/...)
     old_raw, cur_rel, plus_skips, minus_skips, in_hunk = "", "", 0, 0, False
-    for line in patch.splitlines():
+    for i, line in enumerate(lines):
         if line.startswith("diff --git "):
             if cur_rel and plus_skips > minus_skips:
                 return cur_rel
@@ -366,7 +383,7 @@ def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracke
         if not in_hunk or not cur_rel:
             continue
         if line.startswith("+"):
-            plus_skips += len(SKIP_RE.findall(line[1:]))
+            plus_skips += _patch_skips(lines, i, removed_defs)
         elif line.startswith("-"):
             minus_skips += len(SKIP_RE.findall(line[1:]))
             if mode == "append-only" and line[1:].strip():
