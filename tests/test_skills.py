@@ -805,6 +805,31 @@ class EvolutionTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertIn("gate WARNING: test file deleted: tests/test_a.py", r.stdout)  # approved: still reported
 
+    def test_a_skip_marker_on_a_new_test_does_not_block(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            (root / "tests").mkdir()
+            old = "import pytest\n\n\ndef test_a():\n    assert 1 + 1 == 2\n"
+            (root / "tests/test_a.py").write_text(old, encoding="utf-8")
+            cfg = {"commands": [f'"{self.py}" -c "import sys; sys.exit(0)"'], "block_test_changes": True}
+            (root / ".agent-memory/gate.json").write_text(json.dumps(cfg), encoding="utf-8")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-q", "-m", "a test and a gate that blocks test changes")
+            # a new test with a condition for its run: reported, not a block
+            new = old + "\n\n@pytest.mark.skipif(True, reason='needs a later version')\n@pytest.mark.slow\ndef test_b():\n    assert True\n"
+            (root / "tests/test_a.py").write_text(new, encoding="utf-8")
+            r = run([MEM, "gate"], root, stdin="")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("gate WARNING: skip marker on a new test in tests/test_a.py", r.stdout)
+            # the same marker on the test that was there: a block
+            (root / "tests/test_a.py").write_text(old.replace("def test_a", "@pytest.mark.skipif(True, reason='x')\ndef test_a"), encoding="utf-8")
+            r = run([MEM, "gate"], root, stdin="")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("skip marker added in tests/test_a.py", r.stdout.split("gate FAILED")[1])
+            # a changed definition line below the marker does not make the test new
+            (root / "tests/test_a.py").write_text(old.replace("def test_a():", "@pytest.mark.skip\ndef test_a( ):"), encoding="utf-8")
+            self.assertEqual(run([MEM, "gate"], root, stdin="").returncode, 1)
+
     def test_append_only_mode_makes_the_gate_fail_for_a_changed_test_line(self):
         with tempfile.TemporaryDirectory() as t:
             root = self._repo(t)

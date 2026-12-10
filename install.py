@@ -614,6 +614,8 @@ def install_project(root: Path, a: argparse.Namespace) -> None:
             cfg = {"commands": cmds, "max_output": 3000, "timeout": 900, "max_changed_lines": 400}
             if "python" in profiles:
                 cfg["max_complexity"] = 10  # same limit as the ruff C90 rule of the Python profile
+            if a.with_guard:  # the guard sees a tool call; a script from the shell can delete a test, and the gate reads the diff
+                cfg["block_test_changes"] = True
             gate.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
             log(f"added: {gate} (edit to match this repo, then commit it)")
         elif not gate.exists():

@@ -1394,24 +1394,50 @@ def feature_coverage(ref: str, feats: List[dict]) -> Optional[dict]:
             "pending": pending, "pending_features": sorted(waiting)}
 
 
+def _decorates_added_definition(lines: List[str], i: int) -> bool:
+    """Line `i` of a `-U0` diff is an added decorator or attribute (`@...`, `#[...]`). True if the definition
+    below it is added in the same hunk: then the marker is on a new test. A marker above a definition that the
+    change did not add ends the hunk before that definition, so the answer is False."""
+    if not lines[i][1:].lstrip().startswith(("@", "#[")):
+        return False
+    for nxt in lines[i + 1:]:
+        if not nxt.startswith("+") or nxt.startswith("+++ "):
+            return False
+        text = nxt[1:].strip()
+        if text and not text.startswith(("@", "#", "//")):
+            return True
+    return False
+
+
 def test_change_items(ref: str) -> List[tuple]:
     """(kind, path, text) for each change to the tests since `ref`. Kinds: `deleted` (a test file),
-    `skip` (a new skip marker), `changed` (lines of an existing test removed or replaced)."""
+    `skip` (a new skip marker on a test that was there), `skip-new` (a skip marker on a test that the change
+    adds: reported, never a block), `changed` (lines of an existing test removed or replaced)."""
     out: List[tuple] = []
     for line in git("diff", "--name-status", "--no-renames", ref, "--").splitlines():
         status, _, path = line.partition("\t")
         if status.startswith("D") and TEST_PATH_RE.search(path):
             out.append(("deleted", path, f"test file deleted: {path}"))
-    cur, rewritten = "", {}
-    for line in git("diff", "-U0", "--no-renames", ref, "--").splitlines():
+    cur, rewritten, removed = "", {}, False
+    lines = git("diff", "-U0", "--no-renames", ref, "--").splitlines()
+    for i, line in enumerate(lines):
         if line.startswith("+++ "):
             cur = line[6:] if line.startswith("+++ b/") else ""
         elif line.startswith("--- "):
             continue
+        elif line.startswith("@@"):
+            removed = False  # a new hunk: with -U0 its removed lines come first
         elif line.startswith("+") and cur and TEST_PATH_RE.search(cur) and SKIP_RE.search(line):
-            out.append(("skip", cur, f"skip marker added in {cur}: {clean(line[1:].strip(), 80)}"))
+            if not removed and _decorates_added_definition(lines, i):
+                # the test is new in this change: the marker turns off nothing that ran before
+                out.append(("skip-new", cur, f"skip marker on a new test in {cur}: {clean(line[1:].strip(), 80)}"))
+            else:
+                out.append(("skip", cur, f"skip marker added in {cur}: {clean(line[1:].strip(), 80)}"))
         elif line.startswith("-") and cur and TEST_PATH_RE.search(cur) and line[1:].strip() and not line[1:].lstrip().startswith(("#", "//")):
+            removed = True
             rewritten[cur] = rewritten.get(cur, 0) + 1  # a line of an existing test was removed or replaced
+        elif line.startswith("-"):
+            removed = True
     # a new test is normal work. A changed expectation in an existing test is the usual way to make a red test green.
     out += [("changed", path, f"existing test changed: {path} ({n} line(s) removed or replaced)") for path, n in sorted(rewritten.items())]
     return out

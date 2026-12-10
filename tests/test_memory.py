@@ -645,6 +645,16 @@ class MemoryAndComplexityTests(unittest.TestCase):
             self.assertEqual(run([INST, "project", root, "--no-upstream"], root).returncode, 0)
             gate = json.loads((root / ".agent-memory/gate.json").read_text(encoding="utf-8"))
             self.assertEqual((gate["max_complexity"], gate["max_changed_lines"]), (10, 400))
+            self.assertNotIn("block_test_changes", gate)  # without the guard the install does not block test changes
+
+    def test_install_with_guard_writes_a_gate_that_blocks_test_changes(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            (root / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
+            self.assertEqual(run([INST, "project", root, "--no-upstream", "--with-guard"], root).returncode, 0)
+            gate = json.loads((root / ".agent-memory/gate.json").read_text(encoding="utf-8"))
+            self.assertIs(gate["block_test_changes"], True)
 
 
 class AuditChainTests(unittest.TestCase):
