@@ -805,6 +805,46 @@ class EvolutionTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertIn("gate WARNING: test file deleted: tests/test_a.py", r.stdout)  # approved: still reported
 
+    def test_append_only_mode_makes_the_gate_fail_for_a_changed_test_line(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            (root / "tests").mkdir()
+            (root / "tests/test_c.py").write_text("def test_c():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+            gate, config = root / ".agent-memory/gate.json", root / ".agent-memory/config.json"
+            cfg = {"commands": [f'"{self.py}" -c "import sys; sys.exit(0)"']}
+            gate.write_text(json.dumps(cfg), encoding="utf-8")
+            config.write_text(json.dumps({"guard_tests": "append-only"}), encoding="utf-8")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-q", "-m", "a test, a gate and the append-only mode")
+            # a new test and a new line in an existing test pass
+            (root / "tests/test_new.py").write_text("def test_new():\n    assert True\n", encoding="utf-8")
+            (root / "tests/test_c.py").write_text("def test_c():\n    assert 1 + 1 == 2\n    assert 2 + 2 == 4\n", encoding="utf-8")
+            self.assertEqual(run([MEM, "gate"], root, stdin="").returncode, 0)
+            # a changed line of an existing test blocks, by any tool: the gate reads the diff
+            (root / "tests/test_c.py").write_text("def test_c():\n    assert 1 + 1 == 3\n", encoding="utf-8")
+            r = run([MEM, "gate"], root, stdin="")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("gate FAILED: test changes that need a person", r.stdout)
+            self.assertIn("existing test changed: tests/test_c.py", r.stdout.split("gate FAILED")[1])
+            self.assertNotIn("gate ok", r.stdout)  # the commands did not run
+            # the agent turns the mode off in config.json: not committed, so it does not count
+            config.write_text(json.dumps({"guard_tests": "no-delete"}), encoding="utf-8")
+            self.assertEqual(run([MEM, "gate"], root, stdin="").returncode, 1)
+            # a person approves the path and commits the gate file
+            gate.write_text(json.dumps(dict(cfg, allowed_test_changes=["tests/test_c.py"])), encoding="utf-8")
+            self._git(root, "add", ".agent-memory/gate.json")
+            self._git(root, "commit", "-q", "-m", "a person approves the change of test_c")
+            r = run([MEM, "gate"], root, stdin="")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("gate WARNING: existing test changed: tests/test_c.py", r.stdout)
+            # a person commits the default mode: a warning again, as before
+            gate.write_text(json.dumps(cfg), encoding="utf-8")
+            self._git(root, "add", ".agent-memory/gate.json", ".agent-memory/config.json")
+            self._git(root, "commit", "-q", "-m", "back to the default mode")
+            r = run([MEM, "gate"], root, stdin="")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("gate WARNING: existing test changed: tests/test_c.py", r.stdout)
+
     def test_doctor_finds_a_gate_command_that_cannot_run(self):
         with tempfile.TemporaryDirectory() as t:
             root = self._repo(t)

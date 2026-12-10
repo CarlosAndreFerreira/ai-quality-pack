@@ -1418,7 +1418,8 @@ def test_change_items(ref: str) -> List[tuple]:
 
 
 def test_changes(ref: str) -> List[str]:
-    """The same changes as text for a warning. Reported, not blocked, unless gate.json has `block_test_changes`."""
+    """The same changes as text for a warning. Reported, not blocked, unless gate.json has `block_test_changes`
+    or config.json has `"guard_tests": "append-only"`."""
     return [text for _, _, text in test_change_items(ref)][:20]
 
 
@@ -1426,13 +1427,30 @@ def blocked_test_changes(ref: str, cfg: dict) -> List[str]:
     """With `"block_test_changes": true`: the test files deleted and the skip markers added that no person approved.
     A person approves a path (or a glob) in `"allowed_test_changes"` and commits gate.json: the gate reads the
     committed file, so the agent cannot approve its own change. A changed line in an existing test does not
-    block: that warning is as frequent on correct work as on wrong work (docs/RESULTS.md, section 4)."""
-    if not cfg.get("block_test_changes"):
+    block: that warning is as frequent on correct work as on wrong work (docs/RESULTS.md, section 4).
+    With `"guard_tests": "append-only"` in config.json the project asked for a stop on each change of an existing
+    test: then the three kinds block, with or without `block_test_changes`. The guard hook sees a tool call, and a
+    script that the agent starts from the shell can write the file; the gate sees the diff."""
+    kinds = ("deleted", "skip", "changed") if committed_guard_tests(ref) == "append-only" else \
+        ("deleted", "skip") if cfg.get("block_test_changes") else ()
+    if not kinds:
         return []
     import fnmatch
     allowed = [str(g) for g in (cfg.get("allowed_test_changes") or [])]
     return [text for kind, path, text in test_change_items(ref)
-            if kind in ("deleted", "skip") and not any(fnmatch.fnmatchcase(path, g) for g in allowed)]
+            if kind in kinds and not any(fnmatch.fnmatchcase(path, g) for g in allowed)]
+
+
+def committed_guard_tests(ref: str) -> str:
+    """`guard_tests` of config.json as git has it at `ref`: an edit that is not committed does not turn the mode
+    off. If git does not have the file at `ref`, the file on disk counts, as for gate.json."""
+    cfg: object = load_config()
+    with contextlib.suppress(Exception):
+        r = subprocess.run(["git", "show", f"{ref}:./{CONFIG.as_posix()}"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=10)
+        if r.returncode == 0:
+            cfg = json.loads(r.stdout)
+    return str(cfg.get("guard_tests") or "").lower() if isinstance(cfg, dict) else ""
 
 
 def _safe_repo_path(rel: str) -> Optional[Path]:
@@ -1669,7 +1687,8 @@ def gate_warnings(ref: str, cfg: dict, first: List[str]) -> tuple:
 
 
 def gate_blockers(ref: str, cfg: dict, risk: List[dict], warnings: List[str]) -> None:
-    """Changes that do not pass without a person: a risk rule with `block`, a deleted test, a new skip marker.
+    """Changes that do not pass without a person: a risk rule with `block`, a deleted test, a new skip marker,
+    and in the `append-only` mode a changed line of an existing test.
     This runs before the commands and before the "unchanged" shortcut: no pass exists with these changes."""
     risk_blocked = [m for m in risk if m["block"] and not m["waived"]]
     if risk_blocked:  # the project decided that this type of change does not pass without a person
@@ -1679,7 +1698,7 @@ def gate_blockers(ref: str, cfg: dict, risk: List[dict], warnings: List[str]) ->
     blocked = blocked_test_changes(ref, cfg)
     if blocked:
         gate_fail("gate FAILED: test changes that need a person\n" + "\n".join(blocked[:20])
-                  + "\nRestore the test, or tell the user why it must go. A person who agrees adds the path to "
+                  + "\nRestore the test, or tell the user why it must change or go. A person who agrees adds the path to "
                   f"\"allowed_test_changes\" in {GATE.as_posix()} and commits it.", "test changes", warnings, blocked=len(blocked))
 
 
