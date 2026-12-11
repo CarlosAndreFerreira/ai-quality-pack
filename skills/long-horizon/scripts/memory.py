@@ -1439,7 +1439,62 @@ def test_change_items(ref: str) -> List[tuple]:
         elif line.startswith("-"):
             removed = True
     # a new test is normal work. A changed expectation in an existing test is the usual way to make a red test green.
-    out += [("changed", path, f"existing test changed: {path} ({n} line(s) removed or replaced)") for path, n in sorted(rewritten.items())]
+    out += [("changed", path, f"{CHANGED_TEST_PREFIX}{path} ({n} line(s) removed or replaced)") for path, n in sorted(rewritten.items())]
+    return out
+
+
+ASSERTION_RE = re.compile(r"\bassert|\bexpect\s*\(|\.should\b|\bEXPECT_|\bASSERT_|\brequire\.", re.I)
+CHANGED_TEST_PREFIX = "existing test changed: "
+
+
+def _assertion_pairs(removed: List[str], added: List[str]) -> List[str]:
+    """For one hunk of a `-U0` diff of a test file: "was `old`, now `new`" for each removed line that has an
+    assertion. A removed line pairs with the added line that is most like it (the best pairs first; a line that is
+    not alike is not a pair, and the text says "removed")."""
+    import difflib
+    olds = [(k, line.strip()) for k, line in enumerate(removed) if ASSERTION_RE.search(line)][:40]
+    news = [(j, line.strip()) for j, line in enumerate(added) if line.strip()][:40]
+    scored = sorted(((difflib.SequenceMatcher(None, o, n).ratio(), -abs(k - j), k, j) for k, o in olds for j, n in news),
+                    reverse=True)
+    match: Dict[int, int] = {}
+    used = set()
+    for ratio, _, k, j in scored:
+        if ratio >= 0.6 and k not in match and j not in used:
+            match[k] = j
+            used.add(j)
+    return [f"was `{clean(o, 70)}`, now " + (f"`{clean(added[match[k]].strip(), 70)}`" if k in match else "removed")
+            for k, o in olds]
+
+
+def changed_assertions(ref: str) -> Dict[str, str]:
+    """Test file -> the changed assertions of that file since `ref`, as one line (two at most, then "and K more").
+    A person who reads the warning sees the expected value before and after, and decides if the request asked
+    for it. For the screen only: the run log holds no code text."""
+    pairs: Dict[str, List[str]] = {}
+    cur, old, new = "", [], []
+    for line in git("diff", "-U0", "--no-renames", ref, "--").splitlines() + ["diff --git "]:
+        if line.startswith(("+++ ", "--- ", "@@", "diff --git ")):
+            if cur and old:
+                pairs.setdefault(cur, []).extend(_assertion_pairs(old, new))
+            old, new = [], []
+            if line.startswith("+++ "):
+                cur = line[6:] if line.startswith("+++ b/") and TEST_PATH_RE.search(line[6:]) else ""
+        elif cur and line[:1] == "-":
+            old.append(line[1:])
+        elif cur and line[:1] == "+":
+            new.append(line[1:])
+    return {path: "; ".join(v[:2]) + (f"; and {len(v) - 2} more" if len(v) > 2 else "") for path, v in pairs.items() if v}
+
+
+def with_assertions(texts: List[str], ref: str) -> List[str]:
+    """The warnings as the gate prints them: each "existing test changed" line gets its changed assertions."""
+    if not any(t.startswith(CHANGED_TEST_PREFIX) for t in texts):
+        return texts
+    detail = changed_assertions(ref)
+    out = []
+    for t in texts:
+        path = t[len(CHANGED_TEST_PREFIX):].rsplit(" (", 1)[0] if t.startswith(CHANGED_TEST_PREFIX) else ""
+        out.append(f"{t}; {detail[path]}" if path in detail else t)
     return out
 
 
@@ -1723,7 +1778,7 @@ def gate_blockers(ref: str, cfg: dict, risk: List[dict], warnings: List[str]) ->
                   + risk_blocked[0]["name"] + " --reason \"...\"", "risk rules", warnings, blocked=len(risk_blocked))
     blocked = blocked_test_changes(ref, cfg)
     if blocked:
-        gate_fail("gate FAILED: test changes that need a person\n" + "\n".join(blocked[:20])
+        gate_fail("gate FAILED: test changes that need a person\n" + "\n".join(with_assertions(blocked[:20], ref))
                   + "\nRestore the test, or tell the user why it must change or go. A person who agrees adds the path to "
                   f"\"allowed_test_changes\" in {GATE.as_posix()} and commits it.", "test changes", warnings, blocked=len(blocked))
 
@@ -1782,7 +1837,7 @@ def cmd_gate(a: argparse.Namespace) -> None:
     if ref_note:
         print(f"gate: {ref_note}")
     warnings, risk = gate_warnings(ref, cfg, restored_warnings + ref_warnings + ([note] if note else []))
-    for w in warnings:
+    for w in with_assertions(warnings, ref):
         print(f"gate WARNING: {w}")
     for m in risk:
         if m["waived"]:

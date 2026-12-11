@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The gate warning for a changed test shows the changed assertion.** After `existing test changed: <file> (N line(s) removed or replaced)` the gate adds ``was `<old line>`, now `<new line>` `` for a removed line that has an assertion, or `now removed` when no added line is like it. It shows two for each file at most, then `and K more`. The same text is in the failure message of the `append-only` mode, where a person must approve the path. The text is on the screen only: the run log keeps the short warning, with no code text. Why: the warning alone does not tell a correct change from a wrong one (it is on 27% of the patches of the hard issues, correct and wrong), so the person had to open the diff. Not measured: if a person decides better or faster with this text.
+
 ## 0.10.16 — 2026-12-11
 
 The gate now finds a test change that the guard hook does not see, and two rules stop less correct work. One default changed: a new install with `--with-guard` writes `"block_test_changes": true` in the `gate.json` that it makes. A `gate.json` that exists does not change. One measurement with no agent is new in [docs/RESULTS.md](docs/RESULTS.md). The `append-only` mode has a first run with an agent on one model (the gap that the first item closes); that result is not in `docs/RESULTS.md`, because it is not replicated.

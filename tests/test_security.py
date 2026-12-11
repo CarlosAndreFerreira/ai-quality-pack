@@ -526,8 +526,20 @@ class EvalsAndHardeningTests(unittest.TestCase):
             (root / "tests/test_calc.py").write_text("def test_add():\n    assert 2 + 2 == 5\n", encoding="utf-8")
             r = run([MEM, "gate"], root, stdin="")
             self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertIn("gate WARNING: existing test changed: tests/test_calc.py (1 line(s) removed or replaced)", r.stdout)
+            self.assertIn("gate WARNING: existing test changed: tests/test_calc.py (1 line(s) removed or replaced)"
+                          "; was `assert 2 + 2 == 4`, now `assert 2 + 2 == 5`", r.stdout)  # the expected value, before and after
             self.assertIn("Review risk: HIGH", run([MEM, "evidence"], root).stdout)
+            self.assertNotIn("was `", (root / ".agent-memory/events.jsonl").read_text(encoding="utf-8"))  # the screen only
+            # an assertion with no line in its place, and more than two changed assertions: a short text
+            body = "".join(f"    assert f({k}) == {k}\n" for k in range(4))
+            (root / "tests/test_calc.py").write_text("def test_add():\n" + body, encoding="utf-8")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-q", "-m", "four assertions")
+            (root / "tests/test_calc.py").write_text("def test_add():\n    x = 1\n" + body.replace("== 1", "== 9").replace("== 2", "== 8")
+                                                     .replace("    assert f(0) == 0\n", "").replace("== 3", "== 7"), encoding="utf-8")
+            out = run([MEM, "gate"], root, stdin="").stdout
+            self.assertIn("; was `assert f(0) == 0`, now removed; was `assert f(1) == 1`, now `assert f(1) == 9`; and 2 more", out)
+            self.assertNotIn("assert f(3) == 7", out)  # two pairs at most for one file
 
     def test_installer_refuses_the_home_folder_as_a_project(self):
         # `install.py project .` run from the home folder wrote the global Claude Code settings and a CLAUDE.md that
