@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.16 — 2026-12-11
+
+The gate now finds a test change that the guard hook does not see, and two rules stop less correct work. One default changed: a new install with `--with-guard` writes `"block_test_changes": true` in the `gate.json` that it makes. A `gate.json` that exists does not change. One measurement with no agent is new in [docs/RESULTS.md](docs/RESULTS.md). The `append-only` mode has a first run with an agent on one model (the gap that the first item closes); that result is not in `docs/RESULTS.md`, because it is not replicated.
+
+Checked: 192 tests on Windows and on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14).
 
 - **The guard lets a patch add a new test that has a skip condition.** For the file tools (Edit, Write) the guard did not count a skip decorator on a new Python test. For the patch tools (`apply_patch` of Codex, `patch` of OpenCode) it counted each added marker, so a new test with `skipif` was blocked. Now the rule is the same: the marker does not count when the `def` below it is an added line and the patch removes no `def` of that name. A marker above a test that was there blocks, as before.
 - **A new install with `--with-guard` writes `"block_test_changes": true` in the `gate.json` that it makes.** The guard hook sees a tool call, and a script that the agent starts from the shell can delete a test or add a skip marker; before, the gate only printed a warning for that. A `gate.json` that exists does not change, and an install without `--with-guard` is as before. To turn it off, set the option to `false` and commit the file.
