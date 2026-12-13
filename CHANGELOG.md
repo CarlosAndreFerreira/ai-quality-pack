@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-12-13
+
+A new protection: the gate and the guard protect specifications as they protect tests, and block the escapes that make a verifier accept code that it did not prove (Dafny, Verus, Lean, Rocq, Isabelle). This is the first step of the pack towards verified code. Also: the gate warning for a changed test shows the old and the new assertion, and the Claude Code plugin has an icon. One default changed: a new install with `--with-guard` writes `"block_spec_changes": true` in the `gate.json` that it makes; a `gate.json` that exists does not change.
+
+Checked: 198 tests on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux, macOS and Windows (Python 3.9, 3.13 and 3.14). The protection of specifications is checked by unit tests with no verifier installed; it is not measured with an agent.
 
 - **The Claude Code plugin has an icon** (`.claude-plugin/icon.png`, 1024 × 1024 PNG made from the logo of the Antigravity plugin). `claude plugin validate` of Claude Code 2.1.341 gave the warning `ICON_MISSING`; one warning stays, for the `bin/` folder (README).
 - **Specifications are protected like tests (vericoding, first step).** A verifier proves the code against its specification, so an agent can make a check pass by a change of the specification, or by an escape that makes the verifier accept code that it did not prove. Recent work finds both: verified outputs that bind to no part of the specification ("Verified but Vacuous", arXiv 2611.05590), and specifications frozen against the implementing agents ("Zero-Trust Formal Methods", arXiv 2611.28704).
