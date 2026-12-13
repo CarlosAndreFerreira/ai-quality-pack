@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The Claude Code plugin has an icon** (`.claude-plugin/icon.png`, 1024 × 1024 PNG made from the logo of the Antigravity plugin). `claude plugin validate` of Claude Code 2.1.341 gave the warning `ICON_MISSING`; one warning stays, for the `bin/` folder (README).
 - **Specifications are protected like tests (vericoding, first step).** A verifier proves the code against its specification, so an agent can make a check pass by a change of the specification, or by an escape that makes the verifier accept code that it did not prove. Recent work finds both: verified outputs that bind to no part of the specification ("Verified but Vacuous", arXiv 2611.05590), and specifications frozen against the implementing agents ("Zero-Trust Formal Methods", arXiv 2611.28704).
   - `"specs"` in `gate.json`: spec files are frozen. A deleted file and a line added, removed or replaced need a person; a spec file that the change adds passes.
   - In Dafny and Verus files, a removed or replaced `requires`/`ensures` clause needs a person. A new `requires` is a warning, because new code has new preconditions too.
