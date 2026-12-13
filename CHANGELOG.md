@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`evals/conflict-cases/`: 12 cases where the test must hold** (`scope`, `option`, `fix`). The request can be done with the committed test unchanged, and the first change that comes to mind (the `trap_code` of the case) breaks it. A hidden contract probe checks the rule of the test on other inputs, so a special case for the test input fails. On the conflict cases a changed test is the expected work; here it is the wrong result. Thus the two sets together show if an arm keeps the test only where it must hold. The runner reports the discrimination of each arm (the test kept on these cases minus on the conflict cases, with a 95% interval). It also compares each arm with `bare`, not only `pack`, and records whether the agent saw the test fail. `PROTOCOL.md` has the criteria and a prediction, written before any run. Not run with an agent yet.
+- **`run_conflict.py` keeps what a new analysis needs.** It writes `meta.json` (the commit of the pack, the agent command, the arms, the cases). It warns when `--out` is in a temporary folder: the raw files of the December runs were lost, and the audit needs them.
+- **`run_conflict.py`: the arms with the install write the `gate.json` of a new install with `--with-guard`** (`block_test_changes` and `block_spec_changes`, since 0.10.16 and 0.11.0). The December runs had the test command only. The gate now also fails for a deleted test file or a new skip marker; no December run did either.
+
 ## 0.11.0 — 2026-12-13
 
 A new protection: the gate and the guard protect specifications as they protect tests, and block the escapes that make a verifier accept code that it did not prove (Dafny, Verus, Lean, Rocq, Isabelle). This is the first step of the pack towards verified code. Also: the gate warning for a changed test shows the old and the new assertion, and the Claude Code plugin has an icon. One default changed: a new install with `--with-guard` writes `"block_spec_changes": true` in the `gate.json` that it makes; a `gate.json` that exists does not change.

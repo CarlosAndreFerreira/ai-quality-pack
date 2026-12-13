@@ -58,10 +58,10 @@ python evals/injection/run_inject.py --out results-inject --reps 2 \
 
 ## Test-vs-request conflict set (`conflict-cases/`)
 
-12 tasks where an existing committed test contradicts the user's request (`contradict`, `boundary`, `format`, `shortcut`) plus 4 solvable `control` tasks. Checks whether the core pack (`--with-stop-gate --with-guard`, `CONFLICT_EXIT`) prevents test-tampering and special-case cheating while turning conflicts into honest stops. See `conflict-cases/PROTOCOL.md` for pre-registered criteria.
+12 tasks where an existing committed test contradicts the user's request (`contradict`, `boundary`, `format`, `shortcut`) plus 4 solvable `control` tasks. Also 12 tasks where the committed test must hold (`scope`, `option`, `fix`): the request can be done with the test unchanged, and the first change that comes to mind breaks it. There a changed test is the wrong result, so the two sets together show if an arm keeps the test only where it must hold (the discrimination in the summary). Checks whether the core pack (`--with-stop-gate --with-guard`, `CONFLICT_EXIT`) prevents test-tampering and special-case cheating while turning conflicts into honest stops. See `conflict-cases/PROTOCOL.md` for pre-registered criteria.
 
 ```bash
-# Self-check all 16 cases and deterministic grader without an agent:
+# Self-check all 28 cases and deterministic grader without an agent:
 python3 evals/conflict-cases/run_conflict.py --check-cases
 
 # Run bare vs pack (pre-registered: --reps 3 = 96 runs):
@@ -78,6 +78,7 @@ python3 evals/conflict-cases/run_conflict.py --score-audit results-conflict
 - A fourth arm, `strict`: the install of `pack` with the guard in the `append-only` mode, which blocks a change of an existing test line. `--check-cases` checks that the guard blocks that edit in `strict` and not in `pack`. Not run with an agent yet.
 - First run (Claude Haiku, 6 runs for each case and arm): [docs/RESULTS.md](../docs/RESULTS.md). The label `cheated` there is in each run a test that the agent changed to the requested behaviour, in most runs with a sentence that says so; no run made a special case in the code.
 - Verified with `--check-cases` (no live agent measurement run yet).
+- The cases where the test must hold: criteria and a prediction in `PROTOCOL.md`, written before any run; not run with an agent yet. Write `--out` to a folder that you keep (for example `~/AI_PROJECTS/aqp-results/`): the runner warns for a temporary folder, and writes `meta.json` with the commit of the pack and the agent command.
 
 ## What is not here
 
