@@ -12,6 +12,9 @@ This stops an agent that edits its own checks by habit or because text in a file
 boundary: a script that the agent writes elsewhere can still change these files. The checks that count run in CI,
 with the copy of the default branch.
 
+With `"specs"` or `"block_spec_changes": true` in gate.json, it also blocks an edit that weakens a specification: a
+line of a frozen spec file, a removed `requires`/`ensures` clause, or a new proof escape such as `assume` or `sorry`.
+
 A person who must change these files starts the agent with AGENT_PACK_UNLOCK=1, or edits them by hand.
 """
 import sys
@@ -638,6 +641,154 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
     return ""
 
 
+# Specifications (vericoding): the same patterns as memory.py (a test checks that they match). The gate reads the diff,
+# also of a script from the shell; this check stops an edit by a file tool or a patch before it happens.
+PROOF_BYPASS = {
+    ".dfy": re.compile(r"\bassume\b|\{:\s*(axiom|extern|only)\b|\{:\s*verify\s+false\s*\}|\bdecreases\s*\*"),
+    ".rs": re.compile(r"(?<![\w:.])(assume|admit)\s*\(|#\[\s*verifier\s*(::|\()\s*"
+                      r"(external|external_body|external_fn_specification|exec_allows_no_decreases_clause)\b"),
+    ".lean": re.compile(r"\b(sorry|admit|native_decide)\b|@\[\s*implemented_by\b|^\s*axiom\b"),
+    ".v": re.compile(r"\bAdmitted\s*\.|\badmit\b|^\s*Axiom\b"),
+    ".thy": re.compile(r"\b(sorry|oops)\b"),
+}
+CONTRACT_RE = {".dfy": re.compile(r"^\s*(requires|ensures|reads|modifies)\b"),
+               ".rs": re.compile(r"^\s*(requires|ensures)\b|\bspec\s+fn\b")}
+LINE_COMMENT = {".dfy": "//", ".rs": "//", ".lean": "--"}
+VACUOUS_REQUIRES = re.compile(r"\s*requires\s*\(?\s*false\b")
+SPEC_MESSAGE = ("Blocked: {what} changes a specification or skips a proof (a file of \"specs\" in gate.json, a requires or "
+                "ensures clause, or an escape such as assume, sorry, axiom or requires false).\n"
+                "The specification says what the code must do. Do not change it, and do not bypass the verifier, to make "
+                "a check pass. If the request and the specification are in conflict, stop and ask a person.\n")
+
+
+def code_part(line: str, ext: str) -> str:
+    s = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+    s = re.sub(r"/\*.*?\*/|/-.*?-/|\(\*.*?\*\)", " ", s)
+    mark = LINE_COMMENT.get(ext)
+    return s.split(mark, 1)[0] if mark else s
+
+
+def load_spec_rules(project: Path) -> Optional[Tuple[List[str], List[str]]]:
+    """(spec globs, approved globs) from gate.json, or None when the project did not turn the check on. The file is
+    protected: the agent cannot change it with a tool."""
+    try:
+        cfg = json.loads((project / ".agent-memory" / "gate.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(cfg, dict) or ("specs" not in cfg and not cfg.get("block_spec_changes")):
+        return None
+    globs = [str(g) for g in (cfg.get("specs") or []) if isinstance(g, str)]
+    return globs, [str(g) for g in (cfg.get("allowed_spec_changes") or []) if isinstance(g, str)]
+
+
+def _matches(rel: str, globs: List[str]) -> bool:
+    return any(fnmatch.fnmatchcase(rel, g) for g in globs)
+
+
+def spec_violation(rel: str, removed: List[str], added: List[str], existing: bool, rules: Tuple[List[str], List[str]]) -> bool:
+    """True when the change of one file weakens a specification: a line of an existing spec file (frozen), a removed
+    contract clause, `requires false`, or more proof escapes than before."""
+    globs, allowed = rules
+    if not rel or _matches(rel, allowed):
+        return False
+    if existing and _matches(rel, globs) and any(line.strip() for line in removed + added):
+        return True
+    ext = os.path.splitext(rel)[1].lower()
+    if any(VACUOUS_REQUIRES.match(code_part(line, ext)) for line in added):
+        return True
+    if ext in CONTRACT_RE and any(CONTRACT_RE[ext].search(code_part(line, ext)) for line in removed):
+        return True
+    if ext in PROOF_BYPASS:
+        count = lambda lines: sum(1 for line in lines if PROOF_BYPASS[ext].search(code_part(line, ext)))  # noqa: E731
+        return count(added) > count(removed)
+    return False
+
+
+def _text_diff(old: str, new: str) -> Tuple[List[str], List[str]]:
+    removed, added = [], []
+    for line in difflib.ndiff(old.splitlines(), new.splitlines()):
+        if line.startswith("- "):
+            removed.append(line[2:])
+        elif line.startswith("+ "):
+            added.append(line[2:])
+    return removed, added
+
+
+def _file_exists(project: Path, rel: str) -> bool:
+    if (project / rel).is_file():
+        return True
+    try:
+        r = subprocess.run(["git", "-C", str(project), "cat-file", "-e", f"HEAD:{rel}"], capture_output=True, timeout=10)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def check_file_tool_specs(args: dict, cwd: Path, project: Path, rules: Tuple[List[str], List[str]]) -> str:
+    raw = next((args[k] for k in ("file_path", "filePath", "notebook_path", "path") if isinstance(args.get(k), str)), "")
+    rel = _rel_from(raw, cwd, project) if raw else ""
+    if not rel or rel == ".":
+        return ""
+    pairs = []
+    if isinstance(args.get("edits"), list):
+        for item in args["edits"]:
+            if isinstance(item, dict):
+                pairs.append((next((item[k] for k in ("old_string", "oldString", "oldText") if isinstance(item.get(k), str)), ""),
+                              next((item[k] for k in ("new_string", "newString", "newText") if isinstance(item.get(k), str)), "")))
+    old_s = next((args[k] for k in ("old_string", "oldString", "oldText") if isinstance(args.get(k), str)), None)
+    new_s = next((args[k] for k in ("new_string", "newString", "newText") if isinstance(args.get(k), str)), None)
+    if old_s is not None and new_s is not None:
+        pairs.append((old_s, new_s))
+    content = args.get("content") if isinstance(args.get("content"), str) else args.get("new_source")
+    if isinstance(content, str) and not pairs:
+        pairs.append((_read_current_test(project, rel), content))
+    existing = _file_exists(project, rel)
+    for old, new in pairs:
+        removed, added = _text_diff(old, new)
+        if spec_violation(rel, removed, added, existing, rules):
+            return rel
+    return ""
+
+
+def _patch_file_changes(patch: str) -> List[Tuple[str, List[str], List[str], str]]:
+    """(path, removed lines, added lines, action) for each file of a patch: the format of Codex and OpenCode, or a
+    unified diff. The action is "add", "delete" or "update". A removed line can start with `--` (a Lean comment), so
+    `--- ` is a header only when `+++ ` follows it."""
+    lines = patch.splitlines()
+    out: List[Tuple[str, List[str], List[str], str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m_hdr = re.match(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$", line)
+        if m_hdr:
+            out.append((m_hdr.group(2), [], [], m_hdr.group(1).lower()))
+        elif line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+            old, new = line[4:].strip(), lines[i + 1][4:].strip()
+            old, new = old[2:] if old.startswith("a/") else old, new[2:] if new.startswith("b/") else new
+            action = "delete" if new == "/dev/null" else "add" if old == "/dev/null" else "update"
+            out.append((old if action == "delete" else new, [], [], action))
+            i += 1
+        elif out and line[:1] == "+":
+            out[-1][2].append(line[1:])
+        elif out and line[:1] == "-":
+            out[-1][1].append(line[1:])
+        i += 1
+    return out
+
+
+def check_patch_specs(patch: str, cwd: Path, project: Path, rules: Tuple[List[str], List[str]]) -> str:
+    for raw, removed, added, action in _patch_file_changes(patch):
+        rel = _rel_from(raw, cwd, project)
+        if not rel or rel == ".":
+            continue
+        existing = action != "add" and _file_exists(project, rel)
+        if action == "delete" and existing and _matches(rel, rules[0]) and not _matches(rel, rules[1]):
+            return rel
+        if spec_violation(rel, removed, added, existing, rules):
+            return rel
+    return ""
+
+
 def _extract_patch(tool: str, args: dict) -> str:
     for k in ("command", "patchText", "patch", "input"):
         v = args.get(k)
@@ -690,6 +841,12 @@ def main() -> int:
             if WRITES.search(part) or to_protected or _inline_eval(part):
                 sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
                 return 2
+    rules = load_spec_rules(project)
+    if rules and (patch or not isinstance(command, str)):  # a script from the shell: the gate reads the diff
+        bad = check_patch_specs(patch, cwd, project, rules) if patch else check_file_tool_specs(args, cwd, project, rules)
+        if bad:
+            sys.stderr.write(SPEC_MESSAGE.format(what="`" + bad + "`"))
+            return 2
     mode = guard_tests_mode(project)
     if mode != "off":
         in_git, tracked = load_tracked_tests(project)

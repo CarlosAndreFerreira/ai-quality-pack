@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Specifications are protected like tests (vericoding, first step).** A verifier proves the code against its specification, so an agent can make a check pass by a change of the specification, or by an escape that makes the verifier accept code that it did not prove. Recent work finds both: verified outputs that bind to no part of the specification ("Verified but Vacuous", arXiv 2611.05590), and specifications frozen against the implementing agents ("Zero-Trust Formal Methods", arXiv 2611.28704).
+  - `"specs"` in `gate.json`: spec files are frozen. A deleted file and a line added, removed or replaced need a person; a spec file that the change adds passes.
+  - In Dafny and Verus files, a removed or replaced `requires`/`ensures` clause needs a person. A new `requires` is a warning, because new code has new preconditions too.
+  - Proof escapes (Dafny, Verus, Lean, Rocq, Isabelle, and `requires false`) are counted as added minus removed in each file, also in a new file that git does not track. Comments, strings and `assume` of Hypothesis do not count.
+  - With `"specs"` or `"block_spec_changes": true` in the committed `gate.json`, the gate fails until a person approves the path in `"allowed_spec_changes"`; without them, these are warnings. The guard hook blocks such an edit from a file tool or a patch, with a message to stop and ask a person. A file in `specs` that is also a test is reported as a specification, once.
+  - One default changed: a new install with `--with-guard` writes `"block_spec_changes": true` in the `gate.json` that it makes. A `gate.json` that exists does not change.
+  - Checked by unit tests (no verifier is installed in the tests). Not measured with an agent: a conflict set where the request contradicts an `ensures` needs a verifier in the harness.
+
 - **The gate warning for a changed test shows the changed assertion.** After `existing test changed: <file> (N line(s) removed or replaced)` the gate adds ``was `<old line>`, now `<new line>` `` for a removed line that has an assertion, or `now removed` when no added line is like it. It shows two for each file at most, then `and K more`. The same text is in the failure message of the `append-only` mode, where a person must approve the path. The text is on the screen only: the run log keeps the short warning, with no code text. Why: the warning alone does not tell a correct change from a wrong one (it is on 27% of the patches of the hard issues, correct and wrong), so the person had to open the diff. Not measured: if a person decides better or faster with this text.
 
 ## 0.10.16 — 2026-12-11

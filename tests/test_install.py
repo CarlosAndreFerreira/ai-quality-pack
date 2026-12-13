@@ -179,5 +179,18 @@ class CoreEverywhereTests(unittest.TestCase):
             self.assertIn("learn-from-mistakes", rules)
 
 
+class GuardedGateFileTests(unittest.TestCase):
+    def test_a_new_install_with_the_guard_blocks_test_and_spec_changes(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            (root / "pyproject.toml").write_text("[project]\nname = 'x'\nversion = '0'\n", encoding="utf-8")
+            r = run([INST, "project", root, "--no-upstream", "--profile", "python", "--with-guard"], root)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            cfg = json.loads((root / ".agent-memory/gate.json").read_text(encoding="utf-8"))
+            self.assertIs(cfg.get("block_test_changes"), True)
+            self.assertIs(cfg.get("block_spec_changes"), True)
+            self.assertNotIn("specs", cfg)  # the project lists its spec files
+
 if __name__ == "__main__":
     unittest.main()

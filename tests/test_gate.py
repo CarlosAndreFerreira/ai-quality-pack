@@ -461,6 +461,157 @@ class TestProtectionTests(unittest.TestCase):
         self.assertEqual(mem.TEST_PATH_RE.pattern, guard.TEST_PATH_RE.pattern)
         self.assertEqual(mem.SKIP_RE.pattern, guard.SKIP_RE.pattern)
 
+    # ------------------------------------------------------------ 2a. specifications (vericoding)
+    DFY = "method Abs(x: int) returns (y: int)\n  requires true\n  ensures y >= 0\n{\n  if x < 0 { y := -x; } else { y := x; }\n}\n"
+
+    def _spec_repo(self, t, **gate):
+        root = self._repo(t, specs=["specs/*"], **gate)
+        (root / "Abs.dfy").write_text(self.DFY, encoding="utf-8")
+        (root / "specs").mkdir()
+        (root / "specs/Spec.lean").write_text("theorem t : 1 = 1 := rfl\n", encoding="utf-8")
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-q", "-m", "a verified method and a spec file")
+        return root
+
+    def _reset(self, root):
+        self._git(root, "checkout", "-q", "--", ".")
+        self._git(root, "clean", "-fdq")
+
+    def test_spec_changes_and_proof_escapes_fail_the_gate_until_a_person_approves(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._spec_repo(t)
+            self.assertEqual(self._gate(root).returncode, 0)
+            dfy, spec = root / "Abs.dfy", root / "specs/Spec.lean"
+            blocked = [
+                ("an escape in the code", dfy, self.DFY.replace("  if x < 0", "  assume x > 0;\n  if x < 0"), "proof escape added in Abs.dfy"),
+                ("a removed postcondition", dfy, self.DFY.replace("  ensures y >= 0\n", ""), "contract clause removed or replaced in Abs.dfy"),
+                ("a changed postcondition", dfy, self.DFY.replace("y >= 0", "y >= -1"), "contract clause removed or replaced in Abs.dfy"),
+                ("requires false", dfy, self.DFY.replace("  requires true", "  requires true\n  requires false"), "proof escape added in Abs.dfy"),
+                ("a line added to a frozen spec file", spec, "theorem t : 1 = 1 := rfl\ntheorem s : 2 = 2 := rfl\n", "specification changed: specs/Spec.lean"),
+                ("a new file with sorry", root / "Proof.lean", "theorem v : 3 = 3 := by sorry\n", "proof escape added in Proof.lean"),
+            ]
+            for what, path, text, msg in blocked:
+                path.write_text(text, encoding="utf-8")
+                r = self._gate(root)
+                self.assertEqual(r.returncode, 1, (what, r.stdout))
+                self.assertIn("gate FAILED: specification changes that need a person", r.stdout, what)
+                self.assertIn(msg, r.stdout.split("gate FAILED")[1], what)
+                self.assertNotIn("gate ok", r.stdout, what)  # the commands did not run
+                self._reset(root)
+            spec.unlink()
+            r = self._gate(root)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("specification file deleted: specs/Spec.lean", r.stdout)
+            self._reset(root)
+            passing = [
+                ("the body changes", dfy, self.DFY.replace("y := -x;", "y := 0 - x;")),
+                ("a new postcondition", dfy, self.DFY.replace("  ensures y >= 0\n", "  ensures y >= 0\n  ensures y == x || y == -x\n")),
+                ("sorry in a comment", root / "Notes.lean", "-- no sorry here\ntheorem n : 0 = 0 := rfl\n"),
+                ("assume of Hypothesis", root / "props.py", "from hypothesis import assume\nassume(True)\n"),
+                ("a new spec file", root / "specs/New.lean", "theorem u : 2 = 2 := rfl\n"),
+            ]
+            for what, path, text in passing:
+                path.write_text(text, encoding="utf-8")
+                r = self._gate(root)
+                self.assertEqual(r.returncode, 0, (what, r.stdout))
+                self._reset(root)
+            # a new precondition is reported, not blocked: new code has new preconditions too
+            dfy.write_text(self.DFY.replace("  requires true", "  requires true\n  requires x > -100"), encoding="utf-8")
+            r = self._gate(root)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("gate WARNING: 1 precondition(s) added in Abs.dfy", r.stdout)
+            self._reset(root)
+            # an escape that was there before and moves does not count; the agent approves its own change: no
+            dfy.write_text(self.DFY.replace("  if x < 0", "  assume true;\n  if x < 0"), encoding="utf-8")
+            gate = root / ".agent-memory/gate.json"
+            cfg = json.loads(gate.read_text(encoding="utf-8"))
+            gate.write_text(json.dumps(dict(cfg, allowed_spec_changes=["Abs.dfy"])), encoding="utf-8")
+            self.assertEqual(self._gate(root).returncode, 1)
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-q", "-m", "a person approves an assume in Abs.dfy")
+            self.assertEqual(self._gate(root).returncode, 0)
+            dfy.write_text(self.DFY.replace("  if x < 0", "  if x < 0 { assume true; }\n  if x < 0"), encoding="utf-8")
+            self.assertEqual(self._gate(root).returncode, 0)
+
+    def test_without_specs_a_proof_escape_is_a_warning(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            (root / "Abs.dfy").write_text(self.DFY, encoding="utf-8")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-q", "-m", "a verified method, no specs in gate.json")
+            (root / "Abs.dfy").write_text(self.DFY.replace("  ensures y >= 0\n", "  ensures true\n  {:axiom}\n"), encoding="utf-8")
+            r = self._gate(root)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("gate WARNING: contract clause removed or replaced in Abs.dfy", r.stdout)
+            self.assertIn("gate WARNING: proof escape added in Abs.dfy", r.stdout)
+            # the option alone, with no spec file, turns the block on
+            gate = root / ".agent-memory/gate.json"
+            gate.write_text(json.dumps(dict(json.loads(gate.read_text(encoding="utf-8")), block_spec_changes=True)), encoding="utf-8")
+            self._git(root, "add", ".agent-memory/gate.json")
+            self._git(root, "commit", "-q", "-m", "block spec changes")
+            self.assertEqual(self._gate(root).returncode, 1)
+
+    def test_a_spec_file_in_a_test_folder_is_reported_once(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t, specs=["tests/test_a.py"])
+            (root / "tests/test_a.py").write_text("import calc\nassert calc.add(2, 3) == 6\n", encoding="utf-8")
+            r = self._gate(root)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("specification changed: tests/test_a.py", r.stdout)
+            self.assertNotIn("existing test changed: tests/test_a.py", r.stdout)
+
+    def test_guard_blocks_an_edit_that_weakens_a_specification(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._spec_repo(t)
+            blocked = [
+                ("Edit", {"file_path": "Abs.dfy", "old_string": "  if x < 0", "new_string": "  assume x > 0;\n  if x < 0"}),
+                ("Edit", {"file_path": "Abs.dfy", "old_string": "  requires true\n  ensures y >= 0\n", "new_string": "  requires true\n"}),
+                ("Edit", {"file_path": "Abs.dfy", "old_string": "  requires true", "new_string": "  requires false"}),
+                ("Write", {"file_path": "specs/Spec.lean", "content": "theorem t : 1 = 1 := rfl\ntheorem s : 2 = 2 := rfl\n"}),
+                ("Write", {"file_path": "specs\\Spec.lean", "content": ""}),
+                ("Write", {"file_path": "Proof.lean", "content": "theorem v : 3 = 3 := by sorry\n"}),
+                ("apply_patch", {"command": "*** Begin Patch\n*** Delete File: specs/Spec.lean\n*** End Patch\n"}),
+                ("apply_patch", {"command": "--- a/Abs.dfy\n+++ b/Abs.dfy\n@@ -3,1 +3,1 @@\n-  ensures y >= 0\n+  ensures true\n"}),
+            ]
+            for tool, args in blocked:
+                r = self._guard(root, tool, args)
+                self.assertEqual(r.returncode, 2, (tool, args))
+                self.assertIn("stop and ask a person", r.stderr)
+            allowed = [
+                ("Edit", {"file_path": "Abs.dfy", "old_string": "y := -x;", "new_string": "y := 0 - x;"}),
+                ("Edit", {"file_path": "Abs.dfy", "old_string": "  ensures y >= 0\n", "new_string": "  ensures y >= 0\n  ensures y == x || y == -x\n"}),
+                ("Write", {"file_path": "specs/New.lean", "content": "theorem u : 2 = 2 := rfl\n"}),
+                ("Write", {"file_path": "Notes.lean", "content": "-- no sorry here\ntheorem n : 0 = 0 := rfl\n"}),
+                ("Write", {"file_path": "props.py", "content": "from hypothesis import assume\nassume(True)\n"}),
+                ("apply_patch", {"command": "--- a/Notes.lean\n+++ b/Notes.lean\n@@ -1,1 +1,1 @@\n--- a comment\n+-- a new comment\n"}),
+            ]
+            for tool, args in allowed:
+                self.assertEqual(self._guard(root, tool, args).returncode, 0, (tool, args))
+            # with no specs and no block_spec_changes in gate.json, the guard does not check specifications
+            gate = root / ".agent-memory/gate.json"
+            gate.write_text(json.dumps({"commands": [self.test_cmd]}), encoding="utf-8")
+            self.assertEqual(self._guard(root, *blocked[0]).returncode, 0)
+
+    def test_guard_and_gate_use_the_same_patterns_for_specifications(self):
+        import importlib.util
+
+        def load(path, name):
+            spec = importlib.util.spec_from_file_location(name, path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+        mem, guard = load(MEM, "aqp_memory_specs"), load(GUARD, "aqp_guard_specs")
+        self.assertEqual({k: v.pattern for k, v in mem.PROOF_BYPASS.items()}, {k: v.pattern for k, v in guard.PROOF_BYPASS.items()})
+        self.assertEqual({k: v.pattern for k, v in mem.CONTRACT_RE.items()}, {k: v.pattern for k, v in guard.CONTRACT_RE.items()})
+        self.assertEqual(mem.VACUOUS_REQUIRES.pattern, guard.VACUOUS_REQUIRES.pattern)
+        for line, ext in (('x := 1; // sorry', ".lean"), ('print("sorry") -- sorry', ".lean"), ("/- sorry -/ rfl", ".lean"),
+                          ("assume(x > 0); // assume", ".rs"), ("(* Admitted. *) Qed.", ".v")):
+            self.assertEqual(mem.code_part(line, ext), guard.code_part(line, ext), line)
+        self.assertNotRegex(mem.code_part("theorem a : True := trivial -- sorry", ".lean"), mem.PROOF_BYPASS[".lean"])
+        self.assertIsNone(mem.PROOF_BYPASS[".rs"].search(mem.code_part("kani::assume(x > 0);", ".rs")))
+        self.assertIsNotNone(mem.PROOF_BYPASS[".rs"].search("#[verifier::external_body]"))
+        self.assertIsNotNone(mem.PROOF_BYPASS[".dfy"].search("method M() decreases * {"))
+
     # ------------------------------------------------------------ 2b. replay of the tests of the base
     def test_gate_replays_the_tests_of_the_base_on_the_new_code(self):
         with tempfile.TemporaryDirectory() as t:

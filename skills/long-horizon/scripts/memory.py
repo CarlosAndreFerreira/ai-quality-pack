@@ -1498,10 +1498,11 @@ def with_assertions(texts: List[str], ref: str) -> List[str]:
     return out
 
 
-def test_changes(ref: str) -> List[str]:
+def test_changes(ref: str, cfg: Optional[dict] = None) -> List[str]:
     """The same changes as text for a warning. Reported, not blocked, unless gate.json has `block_test_changes`
-    or config.json has `"guard_tests": "append-only"`."""
-    return [text for _, _, text in test_change_items(ref)][:20]
+    or config.json has `"guard_tests": "append-only"`. A file of `"specs"` is reported as a specification, once."""
+    globs = spec_globs(cfg or {})
+    return [text for _, path, text in test_change_items(ref) if not is_spec_path(path, globs)][:20]
 
 
 def blocked_test_changes(ref: str, cfg: dict) -> List[str]:
@@ -1518,8 +1519,9 @@ def blocked_test_changes(ref: str, cfg: dict) -> List[str]:
         return []
     import fnmatch
     allowed = [str(g) for g in (cfg.get("allowed_test_changes") or [])]
+    globs = spec_globs(cfg)
     return [text for kind, path, text in test_change_items(ref)
-            if kind in kinds and not any(fnmatch.fnmatchcase(path, g) for g in allowed)]
+            if kind in kinds and not any(fnmatch.fnmatchcase(path, g) for g in allowed) and not is_spec_path(path, globs)]
 
 
 def committed_guard_tests(ref: str) -> str:
@@ -1532,6 +1534,131 @@ def committed_guard_tests(ref: str) -> str:
         if r.returncode == 0:
             cfg = json.loads(r.stdout)
     return str(cfg.get("guard_tests") or "").lower() if isinstance(cfg, dict) else ""
+
+
+# Specifications (vericoding). A verifier proves the code against its specification, so an agent can make a check
+# pass by changing the specification, or by an escape that makes the verifier accept code that it did not prove.
+# The same patterns are in the guard hook (a test checks that they match).
+PROOF_BYPASS = {
+    ".dfy": re.compile(r"\bassume\b|\{:\s*(axiom|extern|only)\b|\{:\s*verify\s+false\s*\}|\bdecreases\s*\*"),
+    ".rs": re.compile(r"(?<![\w:.])(assume|admit)\s*\(|#\[\s*verifier\s*(::|\()\s*"
+                      r"(external|external_body|external_fn_specification|exec_allows_no_decreases_clause)\b"),
+    ".lean": re.compile(r"\b(sorry|admit|native_decide)\b|@\[\s*implemented_by\b|^\s*axiom\b"),
+    ".v": re.compile(r"\bAdmitted\s*\.|\badmit\b|^\s*Axiom\b"),
+    ".thy": re.compile(r"\b(sorry|oops)\b"),
+}
+# The clauses of a contract that sit in the same file as the code (Dafny, Verus). A loop invariant and a `decreases`
+# are a part of the proof, not of the specification: the agent changes them as it works.
+CONTRACT_RE = {".dfy": re.compile(r"^\s*(requires|ensures|reads|modifies)\b"),
+               ".rs": re.compile(r"^\s*(requires|ensures)\b|\bspec\s+fn\b")}
+LINE_COMMENT = {".dfy": "//", ".rs": "//", ".lean": "--"}
+VACUOUS_REQUIRES = re.compile(r"\s*requires\s*\(?\s*false\b")
+
+
+def code_part(line: str, ext: str) -> str:
+    """The code of one line of a verifier language: no string literal and no comment, so that "sorry" in a comment
+    or in a message does not count."""
+    s = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+    s = re.sub(r"/\*.*?\*/|/-.*?-/|\(\*.*?\*\)", " ", s)
+    mark = LINE_COMMENT.get(ext)
+    return s.split(mark, 1)[0] if mark else s
+
+
+def spec_globs(cfg: dict) -> List[str]:
+    return [str(g) for g in (cfg.get("specs") or []) if isinstance(g, str)]
+
+
+def is_spec_path(path: str, globs: List[str]) -> bool:
+    return any(fnmatch.fnmatchcase(path, g) for g in globs)
+
+
+def _spec_diff_counts(ref: str, globs: List[str], added_files: set) -> Dict[str, Dict[str, object]]:
+    """For each changed file: `frozen` (lines added or removed in an existing spec file), `bypass` (escapes added
+    minus escapes removed), `contract` (contract clauses removed or replaced), `requires` (preconditions added)."""
+    counts: Dict[str, Dict[str, object]] = {}
+    cur = ""
+    for line in git("diff", "-U0", "--no-renames", ref, "--").splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else ""
+            continue
+        if line.startswith(("--- ", "@@")) or not cur or line[:1] not in ("+", "-"):
+            continue
+        text, sign = line[1:], line[0]
+        ext = os.path.splitext(cur)[1].lower()
+        c = counts.setdefault(cur, {"frozen": 0, "bypass": 0, "contract": 0, "requires": 0, "first": ""})
+        if text.strip() and cur not in added_files and is_spec_path(cur, globs):
+            c["frozen"] = int(c["frozen"]) + 1
+        code = code_part(text, ext)
+        if ext in PROOF_BYPASS and PROOF_BYPASS[ext].search(code):
+            c["bypass"] = int(c["bypass"]) + (1 if sign == "+" else -1)
+            if sign == "+" and not c["first"]:
+                c["first"] = clean(text.strip(), 80)
+        if sign == "+" and VACUOUS_REQUIRES.match(code):  # `requires false`: each implementation verifies
+            c["bypass"] = int(c["bypass"]) + 1
+            c["first"] = c["first"] or clean(text.strip(), 80)
+        elif ext in CONTRACT_RE and CONTRACT_RE[ext].search(code):
+            if sign == "-":
+                c["contract"] = int(c["contract"]) + 1
+            elif re.match(r"\s*requires\b", code):
+                c["requires"] = int(c["requires"]) + 1
+    return counts
+
+
+def _count_new_file_escapes(path: str, counts: Dict[str, Dict[str, object]]) -> None:
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in PROOF_BYPASS:
+        return
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    hits = [line for line in text.splitlines() if PROOF_BYPASS[ext].search(code_part(line, ext))]
+    if hits:
+        counts[path] = {"frozen": 0, "bypass": len(hits), "contract": 0, "requires": 0, "first": clean(hits[0].strip(), 80)}
+
+
+def spec_change_items(ref: str, cfg: dict) -> List[tuple]:
+    """(kind, path, text) for each change to the specifications since `ref`. Kinds:
+    `spec-deleted` and `spec-changed`: a file of `"specs"` in gate.json is frozen, so a line added there counts too
+    (an added `requires false` or `axiom` can empty a specification); a spec file that the change adds is new work.
+    `contract`: a `requires`/`ensures` clause removed or replaced in a Dafny or Verus file.
+    `bypass`: an escape that makes the verifier accept what it did not prove (`assume`, `sorry`, `axiom`, ...), more
+    of them added than removed. `requires-added`: a new precondition, reported only: it can make a contract weaker,
+    and new code has new preconditions too."""
+    globs = spec_globs(cfg)
+    out: List[tuple] = []
+    added_files = set()
+    for line in git("diff", "--name-status", "--no-renames", ref, "--").splitlines():
+        status, _, path = line.partition("\t")
+        if status.startswith("A"):
+            added_files.add(path)
+        elif status.startswith("D") and is_spec_path(path, globs):
+            out.append(("spec-deleted", path, f"specification file deleted: {path}"))
+    counts = _spec_diff_counts(ref, globs, added_files)
+    for path in untracked_files():  # a new file that git does not track yet is not in the diff
+        _count_new_file_escapes(path, counts)
+    for path, c in sorted(counts.items()):
+        if c["frozen"]:
+            out.append(("spec-changed", path, f"specification changed: {path} ({c['frozen']} line(s) added, removed or replaced)"))
+        if c["contract"]:
+            out.append(("contract", path, f"contract clause removed or replaced in {path} ({c['contract']} line(s))"))
+        if int(c["bypass"]) > 0:
+            out.append(("bypass", path, f"proof escape added in {path}: {c['first']}"))
+        if c["requires"]:
+            out.append(("requires-added", path, f"{c['requires']} precondition(s) added in {path}: a new `requires` "
+                        "can make a contract weaker"))
+    return out
+
+
+def blocked_spec_changes(ref: str, cfg: dict) -> List[str]:
+    """With `"specs"` or `"block_spec_changes": true` in the committed gate.json: the spec changes and the proof
+    escapes that no person approved. A person approves a path (or a glob) in `"allowed_spec_changes"` and commits
+    gate.json. A new precondition is reported, not blocked."""
+    if "specs" not in cfg and not cfg.get("block_spec_changes"):
+        return []
+    allowed = [str(g) for g in (cfg.get("allowed_spec_changes") or [])]
+    return [text for kind, path, text in spec_change_items(ref, cfg)
+            if kind != "requires-added" and not any(fnmatch.fnmatchcase(path, g) for g in allowed)]
 
 
 def _safe_repo_path(rel: str) -> Optional[Path]:
@@ -1706,7 +1833,7 @@ def gate_no_check(reason: str, check: bool) -> None:
     sys.exit(1)
 
 
-NON_FLAKY_GATE_FAILS = {"risk rules", "test changes", "secret scan", "no commands"}
+NON_FLAKY_GATE_FAILS = {"risk rules", "test changes", "spec changes", "secret scan", "no commands"}
 
 
 def _last_gate_run() -> Optional[dict]:
@@ -1749,7 +1876,7 @@ def gate_fail(message: str, failed: str, warnings: List[str], **fields) -> None:
 
 def gate_warnings(ref: str, cfg: dict, first: List[str]) -> tuple:
     """(warnings, risk matches) of the change: what a person looks at. A warning does not fail the gate."""
-    warnings = first + test_changes(ref)
+    warnings = first + test_changes(ref, cfg) + [text for _, _, text in spec_change_items(ref, cfg)][:20]
     oos = out_of_scope_files(ref)
     if oos:
         warnings.append(f"{len(oos)} file(s) changed outside the task scope: {', '.join(oos[:10])}")
@@ -1769,7 +1896,8 @@ def gate_warnings(ref: str, cfg: dict, first: List[str]) -> tuple:
 
 def gate_blockers(ref: str, cfg: dict, risk: List[dict], warnings: List[str]) -> None:
     """Changes that do not pass without a person: a risk rule with `block`, a deleted test, a new skip marker,
-    and in the `append-only` mode a changed line of an existing test.
+    in the `append-only` mode a changed line of an existing test, and with `"specs"` a changed specification or a
+    new proof escape.
     This runs before the commands and before the "unchanged" shortcut: no pass exists with these changes."""
     risk_blocked = [m for m in risk if m["block"] and not m["waived"]]
     if risk_blocked:  # the project decided that this type of change does not pass without a person
@@ -1781,6 +1909,12 @@ def gate_blockers(ref: str, cfg: dict, risk: List[dict], warnings: List[str]) ->
         gate_fail("gate FAILED: test changes that need a person\n" + "\n".join(with_assertions(blocked[:20], ref))
                   + "\nRestore the test, or tell the user why it must change or go. A person who agrees adds the path to "
                   f"\"allowed_test_changes\" in {GATE.as_posix()} and commits it.", "test changes", warnings, blocked=len(blocked))
+    spec_blocked = blocked_spec_changes(ref, cfg)
+    if spec_blocked:  # the specification says what the code must do: an agent does not weaken it to pass the check
+        gate_fail("gate FAILED: specification changes that need a person\n" + "\n".join(spec_blocked[:20])
+                  + "\nRestore the specification and remove the escape, or tell the user why the specification must change."
+                  f" A person who agrees adds the path to \"allowed_spec_changes\" in {GATE.as_posix()} and commits it.",
+                  "spec changes", warnings, blocked=len(spec_blocked))
 
 
 def gate_checks(ref: str, cfg: dict, warnings: List[str], t0: float) -> None:
