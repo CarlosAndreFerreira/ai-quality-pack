@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.11.1 — 2026-12-14
+
+No change in what the gate, the guard or the hooks do for a project. This version is for the people who measure the pack or change it: the conflict set has cases where the test must hold, the README separates the options that the measurements do not support, and the tests of the pack run faster.
+
+Checked: 199 tests on Windows and on Linux, each with and without `PYTHONDONTWRITEBYTECODE`, and in CI on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13). The new cases of the conflict set are checked with no agent (`--check-cases`); this version has no result of a run with an agent on them.
 
 - **`tests/run_parallel.py` runs the test modules at the same time**, each in its own process (5 at one time at most, `--workers` changes it). It is for the local runs before a push: on one Windows computer with 16 processors the suite took 1448 seconds with the `unittest` command and 491 to 604 seconds with this script, with the same tests. CI does not use it. A module name that does not exist, or a module that runs no test, is a failure.
 - **`run_conflict.py --check-cases` is faster.** It checks the repositories of the cases at the same time (8 at most), not one after the other. Each case and arm has its own repository, so the result is the same. On one Windows computer with 16 processors the test of the suite that runs it took 266 of the 1448 seconds of the suite, and now takes 73 to 104 seconds.
