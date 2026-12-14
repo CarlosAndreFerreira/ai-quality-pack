@@ -192,5 +192,12 @@ class GuardedGateFileTests(unittest.TestCase):
             self.assertIs(cfg.get("block_spec_changes"), True)
             self.assertNotIn("specs", cfg)  # the project lists its spec files
 
+    def test_run_parallel_refuses_a_module_name_that_does_not_exist(self):
+        # A wrong name must not give "0 tests, OK": that reads as a pass.
+        r = run([PACK / "tests/run_parallel.py", "test_no_such_module"], PACK)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no such test module: test_no_such_module", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

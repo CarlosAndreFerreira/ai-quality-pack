@@ -32,7 +32,7 @@ python skills/skill-evolve/scripts/validate_skills.py skills --strict
 python skills/ste-writing/scripts/ste_lint.py README.md --lang en --threshold 60
 ```
 
-If you have Claude Code, also run `claude plugin validate . --strict`.
+If you have Claude Code, also run `claude plugin validate . --strict`. For a faster local run of the tests, `python tests/run_parallel.py` runs the test modules at the same time; CI uses the `unittest` command.
 
 All four commands must pass. Say in the pull request which OS and Python version you used. CI runs on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13).
 

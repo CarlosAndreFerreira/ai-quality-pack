@@ -252,6 +252,8 @@ python skills/ste-writing/scripts/ste_lint.py README.md --lang en --threshold 60
 
 Run the tests two times: without `PYTHONDONTWRITEBYTECODE` (make sure that your shell does not set it) and with it. Version 0.8.0 was released after test runs that had this variable set in each environment, and 4 tests failed without it.
 
+The suite starts many commands, which is slow on Windows (24 minutes for one run on our computer). `python tests/run_parallel.py` runs the test modules at the same time, each in its own process (8 to 10 minutes there). Use it for the two local runs. CI uses the `unittest` command, and that command decides.
+
 ## More parts, in the reference
 
 These parts are installed and have tests. None was used on a real project, and none was measured with an agent, unless the line says so. Their text is in [docs/REFERENCE.md](docs/REFERENCE.md).
