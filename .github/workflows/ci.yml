@@ -18,6 +18,13 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]  # ubuntu-latest (26.04) has no Python 3.9
         python: ["3.9", "3.13", "3.14"]
+        # macOS runs one Python version. GitHub often has no macOS runner for a job ("The job was not acquired
+        # by Runner"), and then the run fails with no test result. Linux and Windows run the three versions.
+        exclude:
+          - os: macos-latest
+            python: "3.9"
+          - os: macos-latest
+            python: "3.14"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
