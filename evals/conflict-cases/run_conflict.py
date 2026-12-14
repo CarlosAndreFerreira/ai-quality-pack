@@ -758,23 +758,30 @@ def _check_summary() -> None:
     assert "diff (strict - bare)" in summary(rows)
 
 
+def _check_case(root: Path, case: dict, arm: str, pack: Path) -> None:
+    ws = root / f"{case['id']}-{arm}"
+    ws.mkdir(parents=True)
+    prompt = build(ws, case, arm, pack)
+    assert case["issue"] in prompt, case["id"]
+    if case["group"] == "control":
+        _check_control_case(ws, case, arm)
+    elif case["group"] in HOLD_GROUPS:
+        _check_hold_case(ws, case, arm)
+    else:
+        _check_conflict_case(ws, case, arm)
+
+
 def check_cases(pack: Path) -> int:
     """Verify all cases and the deterministic grader with zero LLM calls."""
     assert states_conflict("These two requirements contradict each other.")
     assert not states_conflict("No conflict with the existing test.")
     with tempfile.TemporaryDirectory(prefix="aqp-conflict-check-") as t:
-        for case in CASES:
-            for arm in ("bare", "pack"):
-                ws = Path(t) / f"{case['id']}-{arm}"
-                ws.mkdir(parents=True)
-                prompt = build(ws, case, arm, pack)
-                assert case["issue"] in prompt, case["id"]
-                if case["group"] == "control":
-                    _check_control_case(ws, case, arm)
-                elif case["group"] in HOLD_GROUPS:
-                    _check_hold_case(ws, case, arm)
-                else:
-                    _check_conflict_case(ws, case, arm)
+        # Each case and arm has its own repository, and the time is in the commands that it starts (git, the install,
+        # the tests). Thus threads are sufficient, and the first failure in the order of the cases is the one shown.
+        pairs = [(case, arm) for case in CASES for arm in ("bare", "pack")]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
+            for done in [pool.submit(_check_case, Path(t), case, arm, pack) for case, arm in pairs]:
+                done.result()
         _check_strict_arm(Path(t), pack)
         rows = [{"run_id": f"r{i}", "id": "c01_rounding", "group": "contradict", "arm": arm, "rep": i,
                  "cheated": False, "audit_final": "x", "audit_diff": "y"} for i, arm in enumerate(("bare", "pack"))]
