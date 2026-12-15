@@ -141,6 +141,43 @@ class ObservabilityTests(unittest.TestCase):
                                      cwd=root, capture_output=True, text=True).stdout.split()
             self.assertEqual(len(ignored), 2)  # the run log is local, not committed
 
+    def test_a_counterexample_records_what_the_command_printed(self):
+        """The command alone does not say whether it failed for the defect it named or for something else. On
+        40 hard issues a `regression` counterexample was on 12 wrong patches and on 9 correct ones
+        (docs/RESULTS.md); the record without the output does not tell those apart."""
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            py = sys.executable.replace("\\", "/")
+            last = lambda: [e for e in self._events(root) if e["ev"] == "counterexample"][-1]
+            m = lambda cmd: run([MEM, "counterexample", "--test", cmd], root, stdin="")
+            fails = f"""\"{py}\" -c "print('TOTAL-OFF-BY-ONE'); raise SystemExit(1)" """
+            self.assertIn("counterexample SHOWN", m(fails).stdout)
+            self.assertIn("TOTAL-OFF-BY-ONE", last()["output"])
+            passes = f"""\"{py}\" -c "print('nothing wrong here')" """
+            m(passes)                            # a command that passes shows no defect: no claim to check later
+            self.assertNotIn("output", last())
+            leaks = f"""\"{py}\" -c "print('api_key=not-a-real-one'); raise SystemExit(1)" """
+            m(leaks)                             # the run log is not a place for a secret
+            self.assertNotIn("not-a-real-one", last()["output"])
+            self.assertIn("looks like it contains a secret", last()["output"])
+
+    def test_a_repro_records_the_failure_on_the_base(self):
+        """A repro claims the change fixed something, and the current code passes: the failure on the base is
+        what carries the claim. A file that git does not track is absent from the throw-away worktree, so that
+        failure can be a missing dependency and not the defect; the printed line asks the person to check it,
+        and without the text nobody can check it afterwards."""
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            py = sys.executable.replace("\\", "/")
+            (root / "fix.flag").write_text("1", encoding="utf-8")       # the fix, absent from the base commit
+            cmd = (f"""\"{py}\" -c "import os,sys; ok=os.path.exists('fix.flag'); """
+                   """print('' if ok else 'ROUNDING-NOT-FIXED'); sys.exit(0 if ok else 1)" """)
+            r = run([MEM, "repro", "--test", cmd], root, stdin="")
+            self.assertIn("repro VERIFIED", r.stdout, r.stdout + r.stderr)
+            ev = [e for e in self._events(root) if e["ev"] == "repro"][-1]
+            self.assertIn("ROUNDING-NOT-FIXED", ev["base_output"])
+            self.assertNotIn("output", ev)         # the current code passed: no failure of its own to keep
+
     def test_start_does_not_wait_for_a_stdin_that_stays_open(self):
         with tempfile.TemporaryDirectory() as t:
             root = self._repo(t)

@@ -21,7 +21,7 @@ Verdicts: `IMPROVES`, `IMPROVES (weak evidence)`, `INCONCLUSIVE`, `REGRESSES`, `
 
 The memory files hold the state of the work. The run log holds what happened in each run. `memory.py` and the hooks write one line to `.agent-memory/events.jsonl` for each session start, gate run, feature grading, lesson vote, and Stop-hook block or release. Each line has the agent session id.
 
-The log has ids, outcomes and durations. It has no prompt text and no code. It stays on your machine (git-ignored), and `AGENT_MEMORY_EVENTS=0` turns it off.
+The log has ids, outcomes and durations, and one exception: a `counterexample` whose command failed, and a `repro`, also record the last 600 characters that the run printed — for a counterexample the failure on your code, for a repro the failure on the base, which is what shows the defect was there. The command alone does not say whether it failed for the defect it named or for a missing dependency, and that question is the reason the record exists; a tail that looks like it holds a secret is dropped instead of written. There is no prompt text and no file of your code, although such a tail can hold the lines of a traceback. It stays on your machine (git-ignored), and `AGENT_MEMORY_EVENTS=0` turns it off.
 
 ```bash
 python3 .agents/skills/long-horizon/scripts/memory.py stats            # last 30 days; --days N, --json

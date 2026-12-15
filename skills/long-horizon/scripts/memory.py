@@ -339,7 +339,8 @@ def events_lock(timeout: float = 10.0) -> Iterator[bool]:
 
 
 def log_event(ev: str, **fields) -> None:
-    """Append one line to events.jsonl. It records ids, outcomes and durations, never prompt or code text.
+    """Append one line to events.jsonl. It records ids, outcomes and durations, and no prompt or code text
+    except the tail of a failing check that `event_output` bounded and screened (`counterexample`, `repro`).
     Each line has who ran it (actor, model, pack version) and the hash of the line before it (`prev`, `h`):
     `audit --verify` finds a line that was changed, removed or inserted.
     Set AGENT_MEMORY_EVENTS=0 to turn it off. It must never break the command that calls it."""
@@ -480,6 +481,24 @@ def clean(text: str, limit: int = 400) -> str:
     """Memory is untrusted input to future sessions: strip control/ANSI chars and bound each line."""
     t = CTRL_RE.sub("", str(text))
     return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def event_output(text: str, limit: int = 600) -> str:
+    """The tail of a failing check, for an event that someone reads months later.
+
+    A counterexample records the command, so what the command claimed is known; without what it printed there is
+    no way to tell whether it failed for the defect it named or for something else. Our own measurement needs
+    this: on 40 hard issues a `regression` counterexample was on 12 wrong patches and on 9 correct ones
+    (docs/RESULTS.md), and the record alone does not say which.
+
+    Bounded and stripped like any other memory text, and a tail that looks like a secret is dropped rather than
+    written: the log is not a place for one. It never raises, because log_event must not break its caller.
+    """
+    try:
+        tail = clean(str(text or "").strip()[-limit:], limit)
+        return "(dropped: the output looks like it contains a secret)" if SECRET_RE.search(tail) else tail
+    except Exception:
+        return ""
 
 
 def git_ok(*args: str) -> bool:
@@ -2306,7 +2325,9 @@ def cmd_counterexample(a: argparse.Namespace) -> None:
         else:
             COUNTER.unlink()
     log_event("counterexample", result=result, kind=kind or None, id=a.id, test=replay_cmd(a.test), base=sha[:12],
-              hash=code_state_hash()[:12])
+              hash=code_state_hash()[:12],
+              # Only a run that failed makes a claim to check later; one that passed shows no defect to judge.
+              output=event_output(after_out) if after != 0 else "")
     _WHY["text"] = why
     print(f"counterexample {result.upper()}" + (f" ({kind})" if kind else "") + f": {why}")
     if result == "shown":
@@ -2823,7 +2844,15 @@ def cmd_repro(a: argparse.Namespace) -> None:
                                          "recorded_test": recorded_test, "tests": used}) + "\n", encoding="utf-8")
         else:
             REPRO.unlink()
-    log_event("repro", result=result, test=replay_cmd(a.test), base=sha[:12], recorded_test=recorded_test if result == "verified" else None)
+    # Which output is the evidence is not the same question here as for a counterexample. A counterexample
+    # claims the current code is wrong, so the failure to keep is the one on the current code. A repro claims
+    # the change fixed something, and the current code passes: what carries the claim is the failure on the
+    # base. The docstring above names the way that goes wrong - a file git does not track is absent from the
+    # throw-away worktree, so the test can fail on the base for a reason that is not the defect - and the
+    # printed line asks the person to check exactly that. Without the text, nobody can check it afterwards.
+    log_event("repro", result=result, test=replay_cmd(a.test), base=sha[:12], recorded_test=recorded_test if result == "verified" else None,
+              base_output=event_output(failure_excerpt(before_out, a.expect)) if before not in (0, None) else "",
+              output=event_output(after_out) if result == "still-failing" else "")
     _WHY["text"] = why
     print(f"repro {result.upper()}: {why}")
     if before not in (0, None):
