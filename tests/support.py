@@ -31,7 +31,10 @@ def accept_later_tests(root):
 
 
 def run(args, cwd, stdin=None, env=None):
-    e = dict(os.environ, PYTHONIOENCODING="utf-8", **(env or {}))
+    # A dict literal, not dict(**env): a test that passes an env built from os.environ (test_workflow builds
+    # one to point AGENT_GH at the fake gh) repeats PYTHONIOENCODING when the shell that runs the suite has
+    # it set, and dict() then raises TypeError before any test runs. CI does not set it, so CI never saw this.
+    e = {**os.environ, "PYTHONIOENCODING": "utf-8", **(env or {})}
     return subprocess.run([sys.executable, *map(str, args)], cwd=cwd, input=stdin, capture_output=True,
                           text=True, encoding="utf-8", env=e)
 
