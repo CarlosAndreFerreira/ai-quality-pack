@@ -35,5 +35,15 @@ jobs:
       - run: python -m unittest discover -s tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"  # the tests must pass with and without bytecode files (see README)
+      - name: tests with PYTHONIOENCODING set
+        # A terminal, an IDE or an agent often exports this. support.run merges it into the environment it
+        # builds, and a test that passes an environment copied from os.environ then repeats the key: until
+        # 0.11.2 that raised TypeError in 9 tests of 4 modules, before any of them ran. No job here set the
+        # variable, so CI stayed green while the local check the contributing notes ask for was unusable.
+        # One job covers that path; every other job keeps running with it unset.
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.13'
+        run: python -m unittest discover -s tests
+        env:
+          PYTHONIOENCODING: utf-8:surrogateescape
       - run: python skills/skill-evolve/scripts/validate_skills.py skills --strict
       - run: python skills/ste-writing/scripts/ste_lint.py README.md --lang en --threshold 60
