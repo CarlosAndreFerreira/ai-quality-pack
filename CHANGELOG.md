@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.11.2 — 2026-12-15
+
+Nothing changes in what the gate, the guard or the hooks do for a project, and no default changes. The run log
+keeps more: a `counterexample` and a `repro` now record what the command printed, not only that it ran. Read
+the note on the log below before you update, because the promise about what the log holds is narrower than it
+was.
+
+Checked: 201 tests on Windows, each with and without `PYTHONDONTWRITEBYTECODE`, in a shell that sets
+`PYTHONIOENCODING`, and in CI on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS
+(Python 3.13), where each job runs the suite in both bytecode modes. The two new tests fail without the
+change they cover.
+
+- **The run log keeps the failure, not only the result.** A `counterexample` recorded its command and a
+  `repro` recorded its command, and neither recorded what the run printed. Without that nobody can tell, later,
+  whether the command failed for the defect it named or for something else, and our own numbers raise exactly
+  that question: on 40 hard issues a `regression` counterexample was on 12 wrong patches and on 9 correct ones
+  ([docs/RESULTS.md](docs/RESULTS.md)), and the record alone does not separate them. Which output carries the
+  claim differs between the two commands. A counterexample says the current code is wrong, so its event keeps
+  the failure on the current code. A repro says the change fixed something and the current code passes, so its
+  event keeps the failure on the base — the one that can mislead, because a file git does not track is absent
+  from the throw-away worktree and the test can fail there for a reason that is not the defect, which is what
+  the printed line already asks you to check. A run that passed stores nothing: it makes no claim to check
+  later.
+- **What this means for the log, and it is a change of promise.** The text is bounded at 600 characters and
+  stripped as any other memory text, and a tail that matches the secret pattern is dropped instead of written.
+  It is still local and still git-ignored, and `AGENT_MEMORY_EVENTS=0` still turns the log off. But
+  `docs/REFERENCE.md` used to say the log has no prompt text and no code, and that is no longer exactly true:
+  such a tail can hold the lines of a traceback. The sentence now says so.
+- **The test helper no longer fails when the shell sets `PYTHONIOENCODING`.** `support.run` built the
+  subprocess environment with `dict(os.environ, PYTHONIOENCODING="utf-8", **env)`. A test that passes an
+  environment built from `os.environ` repeats that key, and `dict()` then raises `TypeError` before the test
+  does anything. Run the suite from a terminal that sets the variable and 9 tests in `test_agents`,
+  `test_gate`, `test_security` and `test_workflow` fail with a message that says nothing about the code. CI
+  does not set it, so CI never saw this, and the local check that the contributing notes ask for before every
+  push was the thing that broke. A dict literal keeps the last of a repeated key, which is what the call
+  wanted: an environment the caller passes wins over the default.
+
 ## 0.11.1 — 2026-12-14
 
 No change in what the gate, the guard or the hooks do for a project. This version is for the people who measure the pack or change it: the conflict set has cases where the test must hold, the README separates the options that the measurements do not support, and the tests of the pack run faster.
