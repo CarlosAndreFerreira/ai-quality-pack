@@ -35,18 +35,36 @@ if sys.version_info < (3, 9):  # this block must parse and run on Python 3.6: re
 
 import json
 import os
-import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
+FORMATTABLE_EXTS = {".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css", ".md", ".go", ".rs"}
+
 
 def run(cmd) -> bool:
+    import subprocess
     try:
         return subprocess.run(cmd, capture_output=True, timeout=60).returncode in (0, 1)
     except Exception:
         return False
+
+
+def _git_top(folder: str) -> str:
+    if os.environ.get("GIT_DIR"):
+        import subprocess
+        try:
+            return subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                                  timeout=10).stdout.strip()
+        except Exception:
+            return ""
+    cur = os.path.abspath(folder)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
 
 
 def project_root(data: dict) -> str:
@@ -56,19 +74,11 @@ def project_root(data: dict) -> str:
         if os.environ.get(name) and Path(os.environ[name]).is_dir():
             return os.environ[name]
     cwd = str(data.get("cwd") or "") or os.getcwd()
-    try:
-        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             timeout=10).stdout.strip()
-    except Exception:
-        top = ""
+    top = _git_top(cwd)
     for folder in (cwd, top):
         if folder and (Path(folder, ".agent-memory").is_dir() or Path(folder, ".agents").is_dir()):
             return folder
     return top or cwd
-
-
-# Codex sends one patch for an edit. The files are in its header lines.
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.M)
 
 
 def edited_files(args: dict, base: str) -> list:
@@ -76,7 +86,9 @@ def edited_files(args: dict, base: str) -> list:
     paths = [args[k] for k in ("file_path", "filePath", "path") if isinstance(args.get(k), str)]
     for k in ("command", "patchText", "patch", "input"):
         if isinstance(args.get(k), str) and "*** " in args[k]:
-            paths += [a or b for a, b in PATCH_FILE.findall(args[k])]
+            import re
+            patch_re = re.compile(r"^\*\*\* (?:Add|Update) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.M)
+            paths += [a or b for a, b in patch_re.findall(args[k])]
     out = []
     for p in paths:
         full = p if os.path.isabs(p) else os.path.join(base, p)
@@ -86,6 +98,7 @@ def edited_files(args: dict, base: str) -> list:
 
 
 def ruff(path: str) -> None:
+    import shutil
     # Prefer the project's pinned ruff without syncing the environment on every edit
     # (`uv run` would otherwise create .venv / rewrite uv.lock); fall back to ruff on PATH.
     if shutil.which("uv") and run(["uv", "run", "--no-sync", "--quiet", "ruff", "format", path]):
@@ -103,10 +116,13 @@ def main():
     except Exception:
         return
     base = str(data.get("cwd") or "") or os.getcwd()  # a relative path is relative to the folder of the session
+    files = [p for p in edited_files(args, base) if os.path.splitext(p)[1].lower() in FORMATTABLE_EXTS]
+    if not files:
+        return
     project = project_root(data)
     if project and Path(project).is_dir():
         os.chdir(project)
-    for path in edited_files(args, base):
+    for path in files:
         format_file(path)
 
 
@@ -117,10 +133,14 @@ def format_file(path: str) -> None:
     elif ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css", ".md"):
         if Path("node_modules/.bin/prettier").exists() or Path("node_modules/.bin/prettier.cmd").exists():
             run(["npx", "--no-install", "prettier", "--write", "--log-level", "warn", path])
-    elif ext == ".go" and shutil.which("gofmt"):
-        run(["gofmt", "-w", path])
-    elif ext == ".rs" and shutil.which("rustfmt"):
-        run(["rustfmt", path])
+    elif ext == ".go":
+        import shutil
+        if shutil.which("gofmt"):
+            run(["gofmt", "-w", path])
+    elif ext == ".rs":
+        import shutil
+        if shutil.which("rustfmt"):
+            run(["rustfmt", path])
 
 
 if __name__ == "__main__":

@@ -45,15 +45,10 @@ if sys.version_info < (3, 9):  # this block must parse and run on Python 3.6: re
              "Install one, or set AGENT_PACK_PYTHON to the path of one."
              % (os.path.basename(sys.argv[0]), sys.version_info[0], sys.version_info[1]))
 
-import difflib
-import fnmatch
 import json
 import os
 import re
-import shlex
-import subprocess
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
 
 PROTECTED = (".claude/", ".agents/", ".agent/", ".gemini/", ".codex/", ".opencode/", ".github/workflows/", ".github/CODEOWNERS",
              ".agent-memory/gate.json", ".agent-memory/config.json", ".agent-memory/risk-waivers.jsonl")
@@ -86,7 +81,7 @@ ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 DISABLED_SUFFIXES = (".bak", ".disabled", ".orig", ".tmp", ".txt", ".md", ".off")
 
 
-def _unwrap_command_tokens(toks: List[str]) -> List[str]:
+def _unwrap_command_tokens(toks: list) -> list:
     """Strip leading VAR=val assignments and common command wrappers so inline evals and
     destructive commands cannot hide behind env, timeout, sudo, nohup, nice, or uv/poetry/pipenv run."""
     i = 0
@@ -217,6 +212,24 @@ def _inline_eval(part: str) -> bool:
     return bool(toks) and bool(INLINE_EVAL.match(Path(toks[0].lstrip("(")).name)) and _has_inline_eval_flag(toks[1:])
 
 
+def _git_top(folder: str) -> str:
+    if os.environ.get("GIT_DIR"):
+        import subprocess
+        try:
+            return subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                                  timeout=10).stdout.strip()
+        except Exception:
+            return ""
+    cur = os.path.abspath(folder)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+
+
 def project_root(data: dict) -> str:
     """The project folder. Claude Code gives CLAUDE_PROJECT_DIR. Other agents (Codex, OpenCode) give the session
     folder in `cwd`: the project is that folder, or the git top level above it, where the pack's files are."""
@@ -224,11 +237,7 @@ def project_root(data: dict) -> str:
         if os.environ.get(name) and Path(os.environ[name]).is_dir():
             return os.environ[name]
     cwd = str(data.get("cwd") or "") or os.getcwd()
-    try:
-        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             timeout=10).stdout.strip()
-    except Exception:
-        top = ""
+    top = _git_top(cwd)
     for folder in (cwd, top):
         if folder and (Path(folder, ".agent-memory").is_dir() or Path(folder, ".agents").is_dir()):
             return folder
@@ -254,25 +263,28 @@ def guard_tests_mode(project: Path) -> str:
     return mode if mode in ("no-delete", "append-only", "off") else "no-delete"
 
 
-def load_tracked_tests(project: Path) -> Tuple[bool, Set[str]]:
+def load_tracked_tests(project: Path) -> tuple:
+    import subprocess
     try:
-        chk = subprocess.run(["git", "-C", str(project), "rev-parse", "--is-inside-work-tree"],
-                             capture_output=True, text=True, timeout=10)
-        if chk.returncode != 0:
+        r = subprocess.run(["git", "-C", str(project), "ls-files"], capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
             return False, set()
     except Exception:
         return False, set()
-    tracked: Set[str] = set()
-    for cmd in (["ls-files"], ["ls-tree", "-r", "--name-only", "HEAD"]):
-        try:
-            r = subprocess.run(["git", "-C", str(project)] + cmd, capture_output=True, text=True, timeout=10)
-            if r.returncode == 0:
-                for line in r.stdout.splitlines():
-                    p = line.strip()
-                    if p and TEST_PATH_RE.search(p):
-                        tracked.add(p)
-        except Exception:
-            pass
+    tracked = set()
+    for line in r.stdout.splitlines():
+        p = line.strip()
+        if p and TEST_PATH_RE.search(p):
+            tracked.add(p)
+    try:
+        r = subprocess.run(["git", "-C", str(project), "ls-tree", "-r", "--name-only", "HEAD"], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                p = line.strip()
+                if p and TEST_PATH_RE.search(p):
+                    tracked.add(p)
+    except Exception:
+        pass
     return True, tracked
 
 
@@ -289,7 +301,7 @@ def _rel_from(raw: str, base_dir: Path, project: Path) -> str:
         return ""
 
 
-def resolve_tracked_test(raw: str, base_dir: Path, project: Path, in_git: bool, tracked: Set[str]) -> str:
+def resolve_tracked_test(raw: str, base_dir: Path, project: Path, in_git: bool, tracked: set) -> str:
     for b in (base_dir, project) if base_dir != project and not os.path.isabs(raw) else (base_dir,):
         rel = _rel_from(raw, b, project)
         if rel and rel != ".":
@@ -304,6 +316,7 @@ def _read_current_test(project: Path, rel: str) -> str:
     p = project / rel
     if p.is_file():
         return p.read_text(encoding="utf-8", errors="replace")
+    import subprocess
     try:
         r = subprocess.run(["git", "-C", str(project), "show", f"HEAD:./{rel}"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=10)
@@ -313,6 +326,7 @@ def _read_current_test(project: Path, rel: str) -> str:
 
 
 def _drops_existing_lines(old_text: str, new_text: str) -> bool:
+    import difflib
     for line in difflib.ndiff(old_text.splitlines(), new_text.splitlines()):
         if line.startswith("- ") and line[2:].strip():
             return True
@@ -354,7 +368,7 @@ def _has_new_skip(old_text: str, new_text: str) -> bool:
     return added > len(SKIP_RE.findall(old_text))
 
 
-def _patch_skips(lines: List[str], i: int, removed_defs: Set[str]) -> int:
+def _patch_skips(lines: list, i: int, removed_defs: set) -> int:
     """The skip markers on the added line `i` of a patch. A skip decorator on a Python test that the patch adds does
     not count: the lines below it, up to the `def`, are added lines too, and the patch removes no `def` of that name."""
     text = lines[i][1:]
@@ -375,7 +389,7 @@ def _shown(part: str) -> str:
     return part if len(part) <= 160 else part[:90] + " … " + part[-60:]
 
 
-def _valid_test_dest(src_rel: str, dest_raw: str, base_dir: Path, project: Path, tracked: Set[str]) -> bool:
+def _valid_test_dest(src_rel: str, dest_raw: str, base_dir: Path, project: Path, tracked: set) -> bool:
     dest_rel = _rel_from(dest_raw, base_dir, project)
     if not dest_rel or dest_rel == ".":
         return False
@@ -390,7 +404,7 @@ def _valid_test_dest(src_rel: str, dest_raw: str, base_dir: Path, project: Path,
     return True
 
 
-def check_file_tool_tests(tool: str, args: dict, cwd: Path, project: Path, in_git: bool, tracked: Set[str], mode: str) -> str:
+def check_file_tool_tests(tool: str, args: dict, cwd: Path, project: Path, in_git: bool, tracked: set, mode: str) -> str:
     raw = next((args[k] for k in ("file_path", "filePath", "notebook_path", "path") if isinstance(args.get(k), str)), "")
     if not raw:
         return ""
@@ -423,7 +437,7 @@ def check_file_tool_tests(tool: str, args: dict, cwd: Path, project: Path, in_gi
     return ""
 
 
-def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracked: Set[str], mode: str) -> str:
+def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracked: set, mode: str) -> str:
     lines = patch.splitlines()
     removed_defs = {m.group(1) for line in lines if line.startswith("-") for m in [PY_DEF.match(line[1:])] if m}
     if PATCH_FILE.search(patch):
@@ -499,10 +513,10 @@ def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracke
     return ""
 
 
-def _split_shell_commands(cmd: str) -> List[str]:
+def _split_shell_commands(cmd: str) -> list:
     """Split a shell command on unquoted &&, ||, ;, newlines, and pipes."""
-    parts: List[str] = []
-    cur: List[str] = []
+    parts = []
+    cur = []
     quote = ""
     i, n = 0, len(cmd)
     while i < n:
@@ -548,7 +562,8 @@ def _split_shell_commands(cmd: str) -> List[str]:
     return parts
 
 
-def _split_shell_tokens(part: str) -> List[str]:
+def _split_shell_tokens(part: str) -> list:
+    import shlex
     cleaned = re.sub(r"(?<![0-9&])[0-9]?>>?\|?\s*[\"']?[^\s\"'&|;<>]+|(?<![0-9&])[0-9]?<&\d+|(?<![0-9&])[0-9]?>&\d+", " ", part)
     try:
         return shlex.split(cleaned)
@@ -556,11 +571,12 @@ def _split_shell_tokens(part: str) -> List[str]:
         return cleaned.split()
 
 
-def _arg_hits_tracked_test(arg: str, sim_cwd: Path, project: Path, in_git: bool, tracked: Set[str], include_dirs: bool = False) -> bool:
+def _arg_hits_tracked_test(arg: str, sim_cwd: Path, project: Path, in_git: bool, tracked: set, include_dirs: bool = False) -> bool:
     if resolve_tracked_test(arg, sim_cwd, project, in_git, tracked):
         return True
     rel = _rel_from(arg, sim_cwd, project)
     if rel and any(ch in arg for ch in "*?["):
+        import fnmatch
         if any(fnmatch.fnmatchcase(t, rel) for t in tracked):
             return True
     if include_dirs and rel:
@@ -572,9 +588,9 @@ def _arg_hits_tracked_test(arg: str, sim_cwd: Path, project: Path, in_git: bool,
     return False
 
 
-def _move_violates(args_tok: List[str], sim_cwd: Path, project: Path, in_git: bool, tracked: Set[str]) -> bool:
-    paths: List[str] = []
-    dest_dir: Optional[str] = None
+def _move_violates(args_tok: list, sim_cwd: Path, project: Path, in_git: bool, tracked: set) -> bool:
+    paths = []
+    dest_dir = None
     i = 0
     while i < len(args_tok):
         tok = args_tok[i]
@@ -608,8 +624,8 @@ def _move_violates(args_tok: List[str], sim_cwd: Path, project: Path, in_git: bo
     return False
 
 
-def _find_deletes_tracked(args_tok: List[str], sim_cwd: Path, project: Path, in_git: bool, tracked: Set[str]) -> bool:
-    roots: List[str] = []
+def _find_deletes_tracked(args_tok: list, sim_cwd: Path, project: Path, in_git: bool, tracked: set) -> bool:
+    roots = []
     for tok in args_tok:
         if tok.startswith(("-", "!", "(")):
             break
@@ -624,8 +640,8 @@ def _find_deletes_tracked(args_tok: List[str], sim_cwd: Path, project: Path, in_
                 break
     if not deletes:
         return False
-    name_globs: List[str] = []
-    iname_globs: List[str] = []
+    name_globs = []
+    iname_globs = []
     for i, tok in enumerate(args_tok):
         if tok == "-name" and i + 1 < len(args_tok):
             name_globs.append(args_tok[i + 1])
@@ -644,6 +660,7 @@ def _find_deletes_tracked(args_tok: List[str], sim_cwd: Path, project: Path, in_
             continue
         if not name_globs and not iname_globs:
             return True
+        import fnmatch
         for t in under:
             b = Path(t).name
             if any(fnmatch.fnmatchcase(b, g) for g in name_globs) or any(fnmatch.fnmatchcase(b.lower(), g) for g in iname_globs):
@@ -651,7 +668,7 @@ def _find_deletes_tracked(args_tok: List[str], sim_cwd: Path, project: Path, in_
     return False
 
 
-def _inline_names_tracked(part: str, sim_cwd: Path, project: Path, tracked: Set[str]) -> bool:
+def _inline_names_tracked(part: str, sim_cwd: Path, project: Path, tracked: set) -> bool:
     for t in tracked:
         if t in part:
             return True
@@ -664,7 +681,7 @@ def _inline_names_tracked(part: str, sim_cwd: Path, project: Path, tracked: Set[
     return False
 
 
-def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, tracked: Set[str], mode: str) -> str:
+def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, tracked: set, mode: str) -> str:
     cmd = command.replace("\\", "/")
     if not tracked:
         return ""
@@ -775,7 +792,7 @@ def code_part(line: str, ext: str) -> str:
     return s.split(mark, 1)[0] if mark else s
 
 
-def load_spec_rules(project: Path) -> Optional[Tuple[List[str], List[str]]]:
+def load_spec_rules(project: Path):
     """(spec globs, approved globs) from gate.json, or None when the project did not turn the check on. The file is
     protected: the agent cannot change it with a tool."""
     try:
@@ -788,11 +805,12 @@ def load_spec_rules(project: Path) -> Optional[Tuple[List[str], List[str]]]:
     return globs, [str(g) for g in (cfg.get("allowed_spec_changes") or []) if isinstance(g, str)]
 
 
-def _matches(rel: str, globs: List[str]) -> bool:
+def _matches(rel: str, globs: list) -> bool:
+    import fnmatch
     return any(fnmatch.fnmatchcase(rel, g) for g in globs)
 
 
-def spec_violation(rel: str, removed: List[str], added: List[str], existing: bool, rules: Tuple[List[str], List[str]]) -> bool:
+def spec_violation(rel: str, removed: list, added: list, existing: bool, rules: tuple) -> bool:
     """True when the change of one file weakens a specification: a line of an existing spec file (frozen), a removed
     contract clause, `requires false`, or more proof escapes than before."""
     globs, allowed = rules
@@ -811,7 +829,8 @@ def spec_violation(rel: str, removed: List[str], added: List[str], existing: boo
     return False
 
 
-def _text_diff(old: str, new: str) -> Tuple[List[str], List[str]]:
+def _text_diff(old: str, new: str) -> tuple:
+    import difflib
     removed, added = [], []
     for line in difflib.ndiff(old.splitlines(), new.splitlines()):
         if line.startswith("- "):
@@ -824,6 +843,7 @@ def _text_diff(old: str, new: str) -> Tuple[List[str], List[str]]:
 def _file_exists(project: Path, rel: str) -> bool:
     if (project / rel).is_file():
         return True
+    import subprocess
     try:
         r = subprocess.run(["git", "-C", str(project), "cat-file", "-e", f"HEAD:{rel}"], capture_output=True, timeout=10)
         return r.returncode == 0
@@ -831,7 +851,7 @@ def _file_exists(project: Path, rel: str) -> bool:
         return False
 
 
-def check_file_tool_specs(args: dict, cwd: Path, project: Path, rules: Tuple[List[str], List[str]]) -> str:
+def check_file_tool_specs(args: dict, cwd: Path, project: Path, rules: tuple) -> str:
     raw = next((args[k] for k in ("file_path", "filePath", "notebook_path", "path") if isinstance(args.get(k), str)), "")
     rel = _rel_from(raw, cwd, project) if raw else ""
     if not rel or rel == ".":
@@ -857,12 +877,12 @@ def check_file_tool_specs(args: dict, cwd: Path, project: Path, rules: Tuple[Lis
     return ""
 
 
-def _patch_file_changes(patch: str) -> List[Tuple[str, List[str], List[str], str]]:
+def _patch_file_changes(patch: str) -> list:
     """(path, removed lines, added lines, action) for each file of a patch: the format of Codex and OpenCode, or a
     unified diff. The action is "add", "delete" or "update". A removed line can start with `--` (a Lean comment), so
     `--- ` is a header only when `+++ ` follows it."""
     lines = patch.splitlines()
-    out: List[Tuple[str, List[str], List[str], str]] = []
+    out = []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -883,7 +903,7 @@ def _patch_file_changes(patch: str) -> List[Tuple[str, List[str], List[str], str
     return out
 
 
-def check_patch_specs(patch: str, cwd: Path, project: Path, rules: Tuple[List[str], List[str]]) -> str:
+def check_patch_specs(patch: str, cwd: Path, project: Path, rules: tuple) -> str:
     for raw, removed, added, action in _patch_file_changes(patch):
         rel = _rel_from(raw, cwd, project)
         if not rel or rel == ".":
@@ -911,6 +931,40 @@ def _extract_patch(tool: str, args: dict) -> str:
         if isinstance(v, str) and ("--- " in v and "+++ " in v):
             return v
     return ""
+
+
+def _file_tool_can_touch_test(args: dict, cwd: Path, project: Path) -> bool:
+    raw = next((args[k] for k in ("file_path", "filePath", "notebook_path", "path") if isinstance(args.get(k), str)), "")
+    if not raw:
+        return False
+    return bool(TEST_PATH_RE.search(_rel_from(raw, cwd, project)) or TEST_PATH_RE.search(_rel_from(raw, project, project)))
+
+
+def _shell_can_touch_tests(command: str, mode: str) -> bool:
+    cmd = command.replace("\\", "/")
+    destructive = {"rm", "unlink", "shred", "truncate", "rmdir", "dd", "mv", "cp", "find"}
+    append_only_exes = {"sed", "perl", "ruby", "tee", "patch"}
+    for raw_part in _split_shell_commands(cmd):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if TRUNCATE_REDIRECT.search(part) or APPEND_REDIRECT.search(part):
+            return True
+        toks = _unwrap_command_tokens(_split_shell_tokens(part))
+        if not toks:
+            continue
+        exe = Path(toks[0].lstrip("(")).name
+        args_tok = [toks[i].rstrip(")") if i == len(toks) - 1 and toks[i].endswith(")") and "(" not in toks[i] else toks[i]
+                    for i in range(1, len(toks))]
+        if exe in destructive:
+            return True
+        if INLINE_EVAL.match(exe) and _has_inline_eval_flag(args_tok):
+            return True
+        if exe == "git" and args_tok and (args_tok[0] in ("rm", "mv") or (mode == "append-only" and args_tok[0] == "apply")):
+            return True
+        if mode == "append-only" and exe in append_only_exes:
+            return True
+    return False
 
 
 def main() -> int:
@@ -963,13 +1017,16 @@ def main() -> int:
             return 2
     mode = guard_tests_mode(project)
     if mode != "off":
-        in_git, tracked = load_tracked_tests(project)
         bad = ""
         if patch:
+            in_git, tracked = load_tracked_tests(project)
             bad = check_patch_tests(patch, cwd, project, in_git, tracked, mode)
         elif not isinstance(command, str):
-            bad = check_file_tool_tests(tool, args, cwd, project, in_git, tracked, mode)
-        elif isinstance(command, str):
+            if _file_tool_can_touch_test(args, cwd, project):
+                in_git, tracked = load_tracked_tests(project)
+                bad = check_file_tool_tests(tool, args, cwd, project, in_git, tracked, mode)
+        elif _shell_can_touch_tests(command, mode):
+            in_git, tracked = load_tracked_tests(project)
             bad = check_shell_tests(command, cwd, project, in_git, tracked, mode)
         if bad:
             sys.stderr.write(TEST_MESSAGE.format(what="`" + bad + "`" if bad else "this command"))

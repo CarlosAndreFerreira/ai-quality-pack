@@ -52,17 +52,13 @@ if sys.version_info < (3, 9):  # this block must parse and run on Python 3.6: re
              % (os.path.basename(sys.argv[0]), sys.version_info[0], sys.version_info[1]))
 
 import argparse
-import base64
 import contextlib
 import datetime as dt
-import difflib
-import fnmatch
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
@@ -273,6 +269,7 @@ def locked(timeout: float = 10.0) -> Iterator[None]:
 
 
 def atomic_write(path: Path, text: str) -> None:
+    import tempfile
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
@@ -635,6 +632,7 @@ def score(l: dict) -> int:
 
 
 def similar(rule: str, ls: List[dict]) -> List[dict]:
+    import difflib
     r = rule.lower()
     return [l for l in ls if difflib.SequenceMatcher(None, r, l["rule"].lower()).ratio() >= DUP_RATIO]
 
@@ -731,6 +729,7 @@ _PYCACHE_DIR = ""
 
 
 def check_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    import tempfile
     """Environment of a check command that the pack runs (gate, repro, counterexample, base tests).
 
     Python gets a bytecode directory of its own for this run of the pack (PYTHONPYCACHEPREFIX), removed at the end.
@@ -1518,6 +1517,7 @@ CHANGED_TEST_PREFIX = "existing test changed: "
 
 
 def _assertion_pairs(removed: List[str], added: List[str]) -> List[str]:
+    import difflib
     """For one hunk of a `-U0` diff of a test file: "was `old`, now `new`" for each removed line that has an
     assertion. A removed line pairs with the added line that is most like it (the best pairs first; a line that is
     not alike is not a pair, and the text says "removed")."""
@@ -1576,6 +1576,7 @@ def test_changes(ref: str, cfg: Optional[dict] = None) -> List[str]:
 
 
 def blocked_test_changes(ref: str, cfg: dict) -> List[str]:
+    import fnmatch
     """With `"block_test_changes": true`: the test files deleted and the skip markers added that no person approved.
     A person approves a path (or a glob) in `"allowed_test_changes"` and commits gate.json: the gate reads the
     committed file, so the agent cannot approve its own change. A changed line in an existing test does not
@@ -1639,6 +1640,7 @@ def spec_globs(cfg: dict) -> List[str]:
 
 
 def is_spec_path(path: str, globs: List[str]) -> bool:
+    import fnmatch
     return any(fnmatch.fnmatchcase(path, g) for g in globs)
 
 
@@ -1721,6 +1723,7 @@ def spec_change_items(ref: str, cfg: dict) -> List[tuple]:
 
 
 def blocked_spec_changes(ref: str, cfg: dict) -> List[str]:
+    import fnmatch
     """With `"specs"` or `"block_spec_changes": true` in the committed gate.json: the spec changes and the proof
     escapes that no person approved. A person approves a path (or a glob) in `"allowed_spec_changes"` and commits
     gate.json. A new precondition is reported, not blocked."""
@@ -1756,6 +1759,7 @@ def _clear_pycache_for(paths: List[str]) -> None:
 
 
 def restore_replay_backup() -> List[str]:
+    import base64
     """Restore workspace test files left behind by an interrupted base-test replay and delete the backup."""
     if not REPLAY_BACKUP.exists():
         return []
@@ -1788,6 +1792,8 @@ def restore_replay_backup() -> List[str]:
 
 
 def run_replay_base_tests(ref: str, cfg: dict, limit: int, timeout: int) -> Tuple[str, List[str], str]:
+    import base64
+    import fnmatch
     """Run `test_command` in-place with the base versions of unapproved modified/deleted test files."""
     mode = str(cfg.get("replay_base_tests") or "").lower()
     if mode not in ("warn", "block"):
@@ -1848,6 +1854,7 @@ def run_replay_base_tests(ref: str, cfg: dict, limit: int, timeout: int) -> Tupl
 
 
 def match_scope(path: str, patterns: List[str]) -> bool:
+    import fnmatch
     """True when `path` matches any task scope glob pattern (supporting trailing `/` dirs and `/**/`)."""
     p = path.replace("\\", "/").lstrip("./")
     for raw in patterns:
@@ -2250,6 +2257,7 @@ def run_check(test: str, cwd: Path, timeout: int, env: Optional[Dict[str, str]] 
 
 def run_check_on_base(test: str, test_files: List[str], sha: str, rel: Path, timeout: int, label: str,
                       poison: Optional[List[str]] = None, marker: str = "", poisoned: Optional[List[str]] = None) -> tuple:
+    import tempfile
     """Run a check on the base commit: a throw-away git worktree of `sha`, with the test files of the workspace on top.
     A `--test-patch` is applied there: it is for a test that is in a file that the fix changes also (the usual
     place of a unit test in Rust or Go), where a copy of the file brings the fix with it.
@@ -2717,6 +2725,7 @@ def verdict_evidence_problem(verdict: str) -> str:
 
 
 def cmd_mutants(a: argparse.Namespace) -> None:
+    import tempfile
     """Run the mutation tool of the project on the lines that the change touched: do the tests catch a wrong version?
 
     The pack has no mutation engine. `"mutation_command"` in the gate file names the tool, with `{diff}` for the path
@@ -3397,6 +3406,7 @@ def pr_check_duplicate(branch: str, issue: str) -> None:
 
 
 def cmd_pr(a: argparse.Namespace) -> None:
+    import tempfile
     """Open a draft pull request with the evidence block, only after a green gate. It never merges.
 
     Order: clean tree, own branch, gate, duplicate check, push, draft PR. A person reviews and merges.

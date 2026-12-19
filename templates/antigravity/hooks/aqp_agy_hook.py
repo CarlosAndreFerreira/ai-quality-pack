@@ -35,15 +35,10 @@ if sys.version_info < (3, 9):  # this block must parse and run on Python 3.6: re
              "Install one, or set AGENT_PACK_PYTHON to the path of one."
              % (os.path.basename(sys.argv[0]), sys.version_info[0], sys.version_info[1]))
 
-import hashlib
 import json
 import os
-import re
-import subprocess
-import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 TERMINAL_REASONS = {
@@ -61,12 +56,12 @@ STOP_STATE_PRUNE = 86400
 STOP_STATE_MAX_ENTRIES = 100
 
 
-def emit(payload: Dict[str, Any]) -> int:
+def emit(payload: dict) -> int:
     sys.stdout.write(json.dumps(payload) + "\n")
     return 0
 
 
-def first_str(args: Dict[str, Any], keys: tuple) -> str:
+def first_str(args: dict, keys: tuple) -> str:
     for k in keys:
         v = args.get(k)
         if isinstance(v, str) and v:
@@ -74,7 +69,7 @@ def first_str(args: Dict[str, Any], keys: tuple) -> str:
     return ""
 
 
-def first_str_or_none(args: Dict[str, Any], keys: tuple) -> Optional[str]:
+def first_str_or_none(args: dict, keys: tuple):
     for k in keys:
         v = args.get(k)
         if isinstance(v, str):
@@ -82,8 +77,8 @@ def first_str_or_none(args: Dict[str, Any], keys: tuple) -> Optional[str]:
     return None
 
 
-def candidate_dirs(data: Dict[str, Any]) -> List[str]:
-    dirs: List[str] = []
+def candidate_dirs(data: dict) -> list:
+    dirs = []
     cwd = data.get("cwd")
     if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
         dirs.append(cwd)
@@ -97,26 +92,40 @@ def candidate_dirs(data: Dict[str, Any]) -> List[str]:
     return dirs
 
 
-def project_root(data: Dict[str, Any]) -> str:
+def _git_top(folder: str) -> str:
+    if os.environ.get("GIT_DIR"):
+        import subprocess
+        try:
+            return subprocess.run(
+                ["git", "-C", folder, "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.strip()
+        except Exception:
+            return ""
+    cur = os.path.abspath(folder)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+
+
+def project_root(data: dict) -> str:
     base_dirs = candidate_dirs(data)
     candidates = list(base_dirs)
     for d in base_dirs:
-        try:
-            top = subprocess.run(
-                ["git", "-C", d, "rev-parse", "--show-toplevel"],
-                capture_output=True, text=True, timeout=10,
-            ).stdout.strip()
-            if top and Path(top).is_dir() and top not in candidates:
-                candidates.append(top)
-        except Exception:
-            pass
+        top = _git_top(d)
+        if top and Path(top).is_dir() and top not in candidates:
+            candidates.append(top)
     for d in candidates:
         if (Path(d) / ".agent-memory").is_dir():
             return d
     return candidates[0]
 
 
-def resolve_scripts(project: Path) -> Dict[str, Path]:
+def resolve_scripts(project: Path) -> dict:
     proj_mem = project / ".agents" / "skills" / "long-horizon" / "scripts" / "memory.py"
     plug_mem = PLUGIN_ROOT / "skills" / "long-horizon" / "scripts" / "memory.py"
     mem = proj_mem if proj_mem.is_file() else plug_mem
@@ -129,8 +138,8 @@ def resolve_scripts(project: Path) -> Dict[str, Path]:
     return scripts
 
 
-def run_script(script: Path, args: List[str], payload: Dict[str, Any], env: Dict[str, str],
-               cwd: str, timeout: int) -> Optional[subprocess.CompletedProcess]:
+def run_script(script: Path, args: list, payload: dict, env: dict, cwd: str, timeout: int):
+    import subprocess
     if not script.is_file():
         return None
     try:
@@ -160,11 +169,11 @@ def guard_enabled(project: Path) -> bool:
     return True
 
 
-def map_tool_call(tool_call: Dict[str, Any]) -> tuple:
+def map_tool_call(tool_call: dict) -> tuple:
     raw_name = str(tool_call.get("name") or "")
     name = raw_name.lower()
     raw_args = tool_call.get("args")
-    args: Dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+    args = raw_args if isinstance(raw_args, dict) else {}
 
     if name == "run_command":
         cmd = args.get("CommandLine") or args.get("command") or ""
@@ -173,7 +182,7 @@ def map_tool_call(tool_call: Dict[str, Any]) -> tuple:
     path = first_str(args, ("Path", "TargetFile", "AbsolutePath", "file_path", "filePath", "path"))
     if name in ("write_file", "write_to_file"):
         content = first_str_or_none(args, ("Content", "CodeContent", "content"))
-        mapped: Dict[str, Any] = {"file_path": path}
+        mapped = {"file_path": path}
         if content is not None:
             mapped["content"] = content
         return "Write", mapped
@@ -201,7 +210,7 @@ def map_tool_call(tool_call: Dict[str, Any]) -> tuple:
     return raw_name, args
 
 
-def host_stop_active(data: Dict[str, Any]) -> bool:
+def host_stop_active(data: dict) -> bool:
     """True when the Antigravity payload says this Stop follows an earlier continuation in the same turn.
     `executionNum` is not used: the documentation calls it only "the sequence number of the execution attempt", and
     its example has `executionNum: 1` on a plain stop. A rule `executionNum > 0` could release the gate at the first
@@ -220,17 +229,20 @@ def stop_state_path() -> Path:
     if hasattr(os, "getuid"):
         user_tag = str(os.getuid())
     else:
+        import re
         raw_user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
         user_tag = re.sub(r"[^A-Za-z0-9._-]", "_", raw_user) or "user"
+    import tempfile
     return Path(tempfile.gettempdir()) / f"aqp-agy-stop-{user_tag}.json"
 
 
-def _is_user_transcript_entry(entry: Dict[str, Any]) -> bool:
+def _is_user_transcript_entry(entry: dict) -> bool:
     return entry.get("type") in ("USER_INPUT", "USER_MESSAGE") or str(entry.get("source") or "").startswith("USER")
 
 
-def turn_signature(data: Dict[str, Any]) -> str:
+def turn_signature(data: dict) -> str:
     """Identify the current user turn using the latest transcript user step, or fall back to lastUserInput."""
+    import hashlib
     tp = data.get("transcriptPath")
     if isinstance(tp, str) and tp:
         path = Path(tp)
@@ -265,7 +277,7 @@ def stop_state_key(project: str, conv_id: str) -> str:
     return f"{os.path.realpath(project)}::{conv_id}"
 
 
-def _load_stop_state() -> Dict[str, Dict[str, Any]]:
+def _load_stop_state() -> dict:
     try:
         raw = json.loads(stop_state_path().read_text(encoding="utf-8"))
         return raw if isinstance(raw, dict) else {}
@@ -273,7 +285,8 @@ def _load_stop_state() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def _save_stop_state(state: Dict[str, Dict[str, Any]]) -> None:
+def _save_stop_state(state: dict) -> None:
+    import tempfile
     try:
         path = stop_state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -321,7 +334,7 @@ def clear_stop_state(project: str, conv_id: str) -> None:
         _save_stop_state(state)
 
 
-def handle_start(data: Dict[str, Any], project: str, scripts: Dict[str, Path], env: Dict[str, str]) -> int:
+def handle_start(data: dict, project: str, scripts: dict, env: dict) -> int:
     clear_stop_state(project, str(data.get("conversationId") or ""))
     payload = {
         "session_id": data.get("conversationId") or "",
@@ -334,7 +347,7 @@ def handle_start(data: Dict[str, Any], project: str, scripts: Dict[str, Path], e
     return emit({})
 
 
-def handle_guard(data: Dict[str, Any], project: str, cwd: str, scripts: Dict[str, Path], env: Dict[str, str]) -> int:
+def handle_guard(data: dict, project: str, cwd: str, scripts: dict, env: dict) -> int:
     if not guard_enabled(Path(project)):
         return emit({"decision": "allow"})
     tool_call = data.get("toolCall")
@@ -349,14 +362,14 @@ def handle_guard(data: Dict[str, Any], project: str, cwd: str, scripts: Dict[str
     return emit({"decision": "allow"})
 
 
-def handle_format(data: Dict[str, Any], project: str, cwd: str, scripts: Dict[str, Path], env: Dict[str, str]) -> int:
+def handle_format(data: dict, project: str, cwd: str, scripts: dict, env: dict) -> int:
     if data.get("error"):
         return emit({})
     tool_call = data.get("toolCall")
     if not isinstance(tool_call, dict):
         return emit({})
     raw_args = tool_call.get("args")
-    args: Dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+    args = raw_args if isinstance(raw_args, dict) else {}
     path = first_str(args, ("Path", "TargetFile", "AbsolutePath", "file_path", "filePath", "path"))
     if not path:
         return emit({})
@@ -373,7 +386,7 @@ def stop_budget(project: Path) -> int:
         return 1800
 
 
-def handle_stop(data: Dict[str, Any], project: str, cwd: str, scripts: Dict[str, Path], env: Dict[str, str]) -> int:
+def handle_stop(data: dict, project: str, cwd: str, scripts: dict, env: dict) -> int:
     conv_id = str(data.get("conversationId") or "")
     if str(data.get("terminationReason") or "") in TERMINAL_REASONS:
         clear_stop_state(project, conv_id)
