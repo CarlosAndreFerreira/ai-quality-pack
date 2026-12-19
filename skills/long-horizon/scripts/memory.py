@@ -3625,6 +3625,31 @@ def cmd_factory(a: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------- doctor
+DOCTOR_SHOUT_RE = re.compile(r"\b(?:MUST|NEVER|ALWAYS|IMPORTANT|CRITICAL)\b")
+
+
+def doctor_context_notes() -> List[str]:
+    """Non-blocking hygiene notes for AGENTS.md and CLAUDE.md (placeholders, bloat, all-caps directives)."""
+    notes: List[str] = []
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        p = Path(name)
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if name == "CLAUDE.md" and text.strip() == "@AGENTS.md":
+            continue
+        if "<fill in>" in text:
+            notes.append(f"{name} still has '<fill in>' placeholders: replace them with your project's real commands")
+        lines = text.splitlines()
+        words = text.split()
+        if len(lines) > 150 or len(words) > 1500:
+            notes.append(f"{name} is large ({len(lines)} lines, {len(words)} words): trim repo overviews and rules the agent can infer from the codebase")
+        shouts = len(DOCTOR_SHOUT_RE.findall(text))
+        if shouts >= 6:
+            notes.append(f"{name} has {shouts} all-caps directives (MUST/NEVER/ALWAYS/IMPORTANT/CRITICAL): prefer hooks, deny rules and concise prose")
+    return notes
+
+
 def cmd_doctor(a: argparse.Namespace) -> None:
     """Check that the pack can do its work in this repository. Exit 1 when something will not work."""
     import shlex
@@ -3682,6 +3707,7 @@ def cmd_doctor(a: argparse.Namespace) -> None:
                 continue
             if not shutil.which(exe) and not Path(exe).exists():
                 problems.append(f"gate command `{clean(c, 80)}` cannot run: `{exe}` is not installed or not on PATH")
+    notes += doctor_context_notes()
     for p in problems:
         print(f"PROBLEM: {p}")
     for n in notes:

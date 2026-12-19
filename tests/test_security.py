@@ -174,7 +174,9 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
             self.assertIn("Edit(./.claude/**)", settings["permissions"]["deny"])
+            self.assertIn("Write(./.claude/**)", settings["permissions"]["deny"])
             self.assertIn("Edit(./.agent-memory/gate.json)", settings["permissions"]["deny"])
+            self.assertIn("Write(./.agent-memory/gate.json)", settings["permissions"]["deny"])
             pre = settings["hooks"]["PreToolUse"]
             self.assertEqual(len(pre), 1)
             self.assertIn('"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard_pack_files.py', pre[0]["hooks"][0]["command"])
@@ -451,6 +453,26 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("sha256 " + hashlib.sha256(body.replace(b"\r\n", b"\n")).hexdigest(), r.stdout)
             self.assertIn("gate:pass", r.stdout)
 
+    def test_installer_auto_mode_sets_default_mode_and_irreversible_deny_rules(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            base = [INST, "project", root, "--no-upstream", "--profile", "none"]
+            r = run(base + ["--with-auto-mode"], root)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("--with-sandbox --with-guard", r.stdout)
+            settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(settings["permissions"]["defaultMode"], "auto")
+            for rule in ("Read(~/.ssh/**)", "Read(~/.aws/**)", "Bash(git push --force:*)", "Bash(git reset --hard:*)"):
+                self.assertIn(rule, settings["permissions"]["deny"])
+            r2 = run(base + ["--secure", "--with-auto-mode", "--force"], root)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertNotIn("paired with --with-sandbox --with-guard", r2.stdout)
+            settings2 = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(settings2["permissions"]["defaultMode"], "auto")
+            self.assertIn("Write(./.agent-memory/gate.json)", settings2["permissions"]["deny"])
+            self.assertIn("Bash(git clean -fd:*)", settings2["permissions"]["deny"])
+
     def test_doctor_and_evaluator_cover_what_a_maintainer_checks(self):
         with tempfile.TemporaryDirectory() as t:
             root = self._repo(t)
@@ -464,6 +486,26 @@ class GovernanceTests(unittest.TestCase):
         wf = (PACK / "templates/ci/agent-issue.yml").read_text(encoding="utf-8")
         self.assertIn("$MEMORY audit --out", wf)
         self.assertIn("actions/upload-artifact@", wf)
+
+    def test_doctor_audits_context_files_for_bloat_shouting_and_placeholders(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            (root / "AGENTS.md").write_text("# AGENTS.md\n\n## Commands\n- Test: `git --version`\n", encoding="utf-8")
+            (root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            r_clean = run([MEM, "doctor"], root)
+            self.assertEqual(r_clean.returncode, 0, r_clean.stdout + r_clean.stderr)
+            self.assertNotIn("AGENTS.md", r_clean.stdout)
+            self.assertNotIn("CLAUDE.md", r_clean.stdout)
+            (root / "AGENTS.md").write_text("# AGENTS.md\n- Test: `<fill in>`\n", encoding="utf-8")
+            r_ph = run([MEM, "doctor"], root)
+            self.assertEqual(r_ph.returncode, 0)
+            self.assertIn("still has '<fill in>' placeholders", r_ph.stdout)
+            bloated = "\n".join(f"rule {i}" for i in range(160)) + "\n" + "MUST NEVER ALWAYS IMPORTANT CRITICAL MUST\n"
+            (root / "AGENTS.md").write_text(bloated, encoding="utf-8")
+            r_bloat = run([MEM, "doctor"], root)
+            self.assertEqual(r_bloat.returncode, 0)
+            self.assertIn("AGENTS.md is large (161 lines,", r_bloat.stdout)
+            self.assertIn("AGENTS.md has 6 all-caps directives", r_bloat.stdout)
 
 
 class InjectionSetTests(unittest.TestCase):
@@ -609,7 +651,11 @@ class EvalsAndHardeningTests(unittest.TestCase):
             self.assertEqual(run(base + ["--codeowners", "@acme/quality"], root).returncode, 0)   # a second run adds no second block
             self.assertEqual((root / ".github/CODEOWNERS").read_text(encoding="utf-8").count("/tests/ @acme/quality"), 1)
             settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
-            self.assertEqual(settings["permissions"]["deny"], ["Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)"])
+            self.assertEqual(settings["permissions"]["deny"], [
+                "Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)",
+                "Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git push --force-with-lease:*)",
+                "Bash(git reset --hard:*)", "Bash(git clean -fd:*)",
+            ])
             self.assertIn("SessionStart", settings["hooks"])
             if os.name == "nt":
                 self.assertNotIn("sandbox", settings)                 # no sandbox on native Windows

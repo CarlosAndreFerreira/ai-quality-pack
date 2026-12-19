@@ -589,6 +589,8 @@ def install_project(root: Path, a: argparse.Namespace) -> None:
         add_guard(root / ".claude" / "settings.json")
     if a.with_sandbox:
         add_sandbox(root / ".claude" / "settings.json", a.force, a.sandbox_allow_domain)
+    if a.with_auto_mode:
+        add_auto_mode(root / ".claude" / "settings.json", a.with_sandbox, a.with_guard)
     if a.with_codex:
         install_codex(root, a.with_stop_gate, a.with_guard)
     if a.with_opencode:
@@ -629,7 +631,9 @@ def install_project(root: Path, a: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- CODEOWNERS and sandbox (opt-in)
 OWNERS_BEGIN, OWNERS_END = "# >>> AI Quality Pack: review of the checks themselves", "# <<< AI Quality Pack"
 OWNED_PATHS = ("/.agent-memory/gate.json", "/.agents/", "/.claude/", "/.github/", "/tests/")
-SECRET_READ_DENY = ["Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)"]
+SECRET_READ_DENY = ["Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)"]
+IRREVERSIBLE_DENY = ["Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git push --force-with-lease:*)",
+                     "Bash(git reset --hard:*)", "Bash(git clean -fd:*)"]
 # The files that check the agent, write-denied for shell commands and their child processes at the operating-system
 # level. The guard hook cannot see a script that the agent writes elsewhere; the sandbox can. On Linux only a trailing
 # `/**` works as a wildcard. Claude Code already protects its own settings and hooks in `.claude/`.
@@ -668,9 +672,9 @@ def remove_codeowners(root: Path) -> None:
         remove(path)
 
 
-GUARD_DENY = ["Edit(./.claude/**)", "Edit(./.agents/**)", "Edit(./.github/workflows/**)", "Edit(./.github/CODEOWNERS)",
-              "Edit(./.agent-memory/gate.json)", "Edit(./.agent-memory/config.json)",
-              "Edit(./.agent-memory/risk-waivers.jsonl)"]
+GUARD_PROTECTED_PATHS = ("./.claude/**", "./.agents/**", "./.github/workflows/**", "./.github/CODEOWNERS",
+                         "./.agent-memory/gate.json", "./.agent-memory/config.json", "./.agent-memory/risk-waivers.jsonl")
+GUARD_DENY = [f"{tool}({p})" for tool in ("Edit", "Write") for p in GUARD_PROTECTED_PATHS]
 
 
 def add_guard(path: Path) -> None:
@@ -712,7 +716,7 @@ def add_sandbox(path: Path, force: bool, domains: list) -> None:
         log(f"WARN: {path} has an unexpected shape; not modified")
         return
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
-    deny += [r for r in SECRET_READ_DENY if r not in deny]
+    deny += [r for r in SECRET_READ_DENY + IRREVERSIBLE_DENY if r not in deny]
     if os.name == "nt" and not force:
         log("NOTE: the sandbox is not written on Windows: Claude Code has no sandbox on native Windows, and with "
             "`failIfUnavailable` it does not start there. The read rules for secret files are written. Use WSL2, or --force.")
@@ -737,8 +741,32 @@ def add_sandbox(path: Path, force: bool, domains: list) -> None:
             "workflows, and a blocked command cannot run again outside the sandbox. A person changes these files by hand "
             "(AGENT_PACK_UNLOCK=1 does not lift the sandbox). A command that must run outside the sandbox (for example "
             "docker) goes in `sandbox.excludedCommands`, written by a person.")
-    log(f"{'merged' if path.exists() else 'added'}: {path} (no read of .env and secrets/ files"
+    log(f"{'merged' if path.exists() else 'added'}: {path} (no read of .env, secrets/, ~/.ssh, ~/.aws and no irreversible git commands"
         + ("" if os.name == "nt" and not force else "; sandbox for shell commands") + ")")
+    if not DRY:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def add_auto_mode(path: Path, has_sandbox: bool, has_guard: bool) -> None:
+    """Claude Code settings (opt-in): enable auto permission mode paired with hard deny rules."""
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            log(f"WARN: {path} is not valid JSON; not modified")
+            return
+    if not isinstance(data, dict):
+        log(f"WARN: {path} has an unexpected shape; not modified")
+        return
+    perms = data.setdefault("permissions", {})
+    perms["defaultMode"] = "auto"
+    deny = perms.setdefault("deny", [])
+    deny += [r for r in SECRET_READ_DENY + IRREVERSIBLE_DENY if r not in deny]
+    log(f"{'merged' if path.exists() else 'added'}: {path} (permissions.defaultMode=auto with secret and irreversible-action deny rules)")
+    if not (has_sandbox and has_guard):
+        log("NOTE: --with-auto-mode is meant to be paired with --with-sandbox --with-guard (or --secure) so routine approvals rely on hard limits.")
     if not DRY:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -957,6 +985,8 @@ def main() -> None:
                     help="with --with-sandbox: a host that shell commands may reach (repeatable), for example pypi.org")
     ap.add_argument("--with-guard", action="store_true",
                     help="Claude Code settings: the agent may not change .claude/, .agents/, CI workflows and the gate file")
+    ap.add_argument("--with-auto-mode", action="store_true",
+                    help="Claude Code settings (opt-in): set permissions.defaultMode to auto with secret and irreversible-action deny rules (best with --secure)")
     ap.add_argument("--codeowners", metavar="OWNER",
                     help="add CODEOWNERS lines: OWNER (for example @your-org/your-team) reviews the gate, the hooks, CI and the tests")
     ap.add_argument("--with-issue-workflow", action="store_true",

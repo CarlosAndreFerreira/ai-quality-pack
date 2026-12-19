@@ -103,7 +103,7 @@ python3 .agents/skills/long-horizon/scripts/memory.py factory --days 30
 
 - The evaluator checks what a maintainer checks: the written rules of the project, the style of the code next to the change, one purpose, size, documentation. It writes `MERGE-READY: YES` or `MERGE-READY: NO` after the overall result. Only a broken written rule changes the overall result.
 - `"max_changed_lines": 400` in `gate.json` makes the gate warn about a larger change. It does not block.
-- `doctor` says when the gate has no lint or type check command.
+- `doctor` says when the gate has no lint or type check command, and adds non-blocking notes when `AGENTS.md` or `CLAUDE.md` still has `<fill in>` placeholders, exceeds 150 lines or 1,500 words, or has 6 or more all-caps directives (`MUST`, `NEVER`, `ALWAYS`, `IMPORTANT`, `CRITICAL`).
 - Not measured: the effect of these checks on the share of pull requests that maintainers merge.
 
 ## Risk rules of the project
@@ -177,7 +177,9 @@ python3 ai-quality-pack/install.py project . --with-ci --codeowners @your-org/yo
 
 - The CI workflow has an `audit` job: `pip-audit` for Python dependencies and `npm audit` for JavaScript dependencies. The secret scan is part of the gate.
 - `--codeowners` adds CODEOWNERS lines for the gate file, the hooks, CI and the tests. It has an effect only with a branch protection rule that requires a review from code owners.
-- `--with-sandbox` writes Claude Code settings: no read of `.env` and `secrets/` files, and the sandbox for shell commands with `failIfUnavailable`. Claude Code then stops at startup where the sandbox cannot run. On native Windows the installer writes only the read rules.
+- `--with-sandbox` writes Claude Code settings: no read of `.env`, `secrets/`, `~/.ssh/**` and `~/.aws/**`, deny rules for irreversible git commands (`git push --force`, `git push -f`, `git push --force-with-lease`, `git reset --hard`, `git clean -fd`), and the sandbox for shell commands with `failIfUnavailable`. Claude Code then stops at startup where the sandbox cannot run. On native Windows the installer writes only the deny rules.
+- `--with-auto-mode` (opt-in, not included in `--secure`) sets `permissions.defaultMode` to `"auto"` and adds the same secret-read and irreversible-command deny rules. Pair it with `--with-sandbox --with-guard` (or `--secure`) so routine approvals rely on hard limits.
+- `--with-guard` writes both `Edit(...)` and `Write(...)` deny rules for `.claude/`, `.agents/`, CI workflows, `CODEOWNERS`, `gate.json`, `config.json` and `risk-waivers.jsonl`, plus the `PreToolUse` hook.
 - The sandbox settings also set `allowUnsandboxedCommands: false`, so the agent cannot retry a blocked command outside the sandbox. They also list the gate, the pack's config, the waivers, `.claude/`, `.agents/` and the CI workflows in `sandbox.filesystem.denyWrite`. The operating system then denies these writes to shell commands and their child processes. This closes the gap of the guard hook: a script that the agent writes elsewhere cannot change these files.
 - A person changes these files by hand. `AGENT_PACK_UNLOCK=1` does not lift the sandbox. A command that must run outside the sandbox (for example `docker`) goes in `sandbox.excludedCommands`, written by a person.
 - Not covered: the tests. The guard hook protects tracked tests, but the sandbox does not, because the agent must be able to add tests.
