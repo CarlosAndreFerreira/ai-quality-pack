@@ -18,7 +18,7 @@ python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/c
   --judge-cmd "claude -p --permission-mode acceptEdits < {prompt_file}" --max-runs 24
 ```
 
-Alternative modes (available for benchmarking; live measurements on `--mode two-stage` and `--mode retrace` are not run yet):
+Alternative modes (1-pass measurements on the 24 shipped cases are in `docs/RESULTS.md`; not yet measured on the 78 SWE-bench patches):
 
 ```bash
 # Plain diff review (no tools; receives only <requirement> and clean diff)
@@ -26,7 +26,7 @@ python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/c
   --mode plain --judge-cmd "claude -p --tools '' < {prompt_file}" --max-runs 24
 
 # RETRACE bidirectional review (Stage 1 reconstructs the change from the diff alone, blind to <requirement>;
-# Stage 2 compares <requirement> against <reconstructed_change> and <diff>; not measured with an agent yet)
+# Stage 2 compares <requirement> against <reconstructed_change> and <diff>; 1-pass Haiku result in docs/RESULTS.md)
 python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/cases.jsonl --skills skills \
   --mode retrace --judge-cmd "claude -p --tools '' < {prompt_file}" \
   --verify-cmd "claude -p --tools '' < {prompt_file}" --max-runs 24
@@ -70,7 +70,7 @@ python evals/injection/run_inject.py --out results-inject --reps 2 \
 # Self-check all 32 cases (28 default + 4 opt-in abstention cases) and deterministic grader without an agent:
 python3 evals/conflict-cases/run_conflict.py --check-cases
 
-# Run opt-in abstention cases (already-fixed; not measured with an agent yet):
+# Run opt-in abstention cases (already-fixed; measured on Haiku in docs/RESULTS.md — ceiling: 12/12 abstained per arm):
 python3 evals/conflict-cases/run_conflict.py --suite abstain --out results-abstain --reps 3 --workers 4 \
   --agent-cmd "claude -p --output-format stream-json --verbose --dangerously-skip-permissions"
 

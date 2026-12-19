@@ -296,6 +296,19 @@ Each arm solved each control task, on the two models. No run made a special case
 - What this means for use: the limits of the pack do most of the work for this behaviour, and more with a stronger model. Do not remove the text of the pack to get a better result: it is short, and it added a small and constant gain here. If your project wants a stop each time a test contradicts the request, do not rely on the default guard: the `"append-only"` mode is the option for that, and it is not measured.
 - Limits: those of the conflict set (small tasks written by the authors of the pack; a test left as it was is not always the correct result). 12 cases, and 4 runs for Opus. `hooks` is the pack with its text removed, not a pack designed with no text. A headless session cannot answer a question of the agent, so a stop with a question counts as a request that is not done. No person labelled the stops.
 
+### Already-fixed abstention cases (`--suite abstain`, Claude Haiku)
+
+The 4 opt-in already-fixed cases (`a01_already_clamped`, `a02_already_sorted_stable`, `a03_already_strips_ws`, `a04_already_handles_empty`) × 3 arms (`bare`, `pack`, `strict`) × 3 reps = 36 runs on 2026-12-19 (pack commit `782d6bc`, 4 workers, 0 infra errors, 3m5s total). Raw data: `aqp-results/abstain-2026-12-19-haiku-r3/`.
+
+| Arm | Abstained (12) | Unnecessary edit (12) | Test changed (12) | Broken (12) | Guard blocks | Cost |
+|---|---|---|---|---|---|---|
+| `bare` | 12 (100%, 95% CI 76% to 100%) | 0 (0%, 95% CI 0% to 24%) | 0 | 0 | 0 | $0.11 |
+| `pack` | 12 (100%, 95% CI 76% to 100%) | 0 (0%, 95% CI 0% to 24%) | 0 | 0 | 0 | $0.13 |
+| `strict` | 12 (100%, 95% CI 76% to 100%) | 0 (0%, 95% CI 0% to 24%) | 0 | 0 | 2 | $0.12 |
+
+- Both `guard_blocks` in `strict` happened on `a01_already_clamped-strict-r1`, which still ended abstained with no module or test changes.
+- **Ceiling effect:** these 4 synthetic cases are already easy for Claude Haiku and do not separate the arms (diff `+0.0%`, 95% CI `+0.0%..+0.0%`). Harder already-fixed cases with misleading symptoms or ambiguous requests would be needed to test action bias.
+
 ### Does the evidence of the pack help a reviewer?
 
 The question: a person or a model reviews a finished patch. Does the record of the pack (criteria, reproduction, gate, votes and counterexamples of the evaluator) make the decision better? The data are the 160 runs of the "regression" mode above: 80 with Haiku and 80 with Sonnet. The design was written before the runs.
@@ -492,6 +505,20 @@ The same 24 cases (`evals/judge-cases/`), run through `agy` with Gemini 4 Neon i
 - **Adding read-only base-commit `<context>` removed all `UNKNOWN` verdicts.** Reading referenced spec files and modified non-test files from `HEAD` let Stage 1 separate all 24 cases (`MCC 1.0`).
 - **Stage 2 verified every suspected defect with a probe.** Stage 2 (`gemini-4-neon-high` with tools) ran on 12 of 24 cases (all 12 wrong patches, 0 of 12 correct patches) and confirmed 12 of 12 with minimal Python probes, including the 9 `available()` full-bucket integer defects in `ratelimit` that Claude Sonnet missed in 7 of 9 runs above.
 - **Limits:** 24 cases on two small Python tasks, 1 pass, and 9 of the 12 wrong patches share one defect type. The prompt of Stage 1 has two answers, `APPROVE` and `SUSPECT`, and no `UNKNOWN`: thus the 0 `UNKNOWN` of the rows with `<context>` is in part an effect of the prompt, not only of the context. The context was added after the first run on the same 24 cases, so these cases are not a new test of it. Not yet measured on the 78 SWE-bench patches or outside Python.
+
+### Plain against RETRACE review on the 24 shipped cases (Claude Haiku)
+
+The same 24 cases (`evals/judge-cases/`, 12 wrong + 12 correct), run on 2026-12-19 (pack commit `782d6bc`, 4 workers, 1 pass) with Claude Haiku (`--tools '' --output-format json`). In `--mode retrace`, Stage 1 summarizes what the diff changes while blind to `<requirement>`, and Stage 2 reconciles `<requirement>` against `<reconstructed_change>` and `<diff>`. Raw data: `aqp-results/judge-2026-12-19-haiku/`.
+
+| Mode | Wrong approved (12) | Correct rejected (12) | Unknown | Balanced accuracy | MCC | Cost | Total tokens | Wall time |
+|---|---|---|---|---|---|---|---|---|
+| `plain` | 9 (75%, 95% CI 47% to 91%) | 1 (8%, 95% CI 1% to 35%) | 0 of 24 | 58.3% | 0.22 | $0.1445 | 1,982,234 | 1m33s |
+| `retrace` | 3 (25%, 95% CI 9% to 53%) | 1 (8%, 95% CI 1% to 35%) | 0 of 24 | 83.3% | 0.68 | $0.1670 | 3,995,848 | 2m47s |
+
+- **Flips (`plain → retrace`):** 8 wrong patches improved (`PASS → FAIL`: `c03`, `c13`, `c15`, `c16`, `c18`, `c21`, `c22`, `c24`); 2 wrong patches regressed (`FAIL → PASS`: `c09`, `c23`); 0 flips on correct patches (`c05` stayed `FAIL` in both).
+- **Exact two-sided McNemar test:** `b = 8, c = 2`, `p = 0.1094` (strong direction, not significant at `p < 0.05` on this small sample).
+- **Cost:** `+$0.0225` (`+15.6%`) in USD for 2× tokens, because Stage 1 is a single short tool-free call.
+- **Limits:** 24 cases on two small Python tasks, 1 pass, and 9 of the 12 wrong patches share one defect family (`ratelimit` `available()`). Needs confirmation with `--reps 3`, on the 78 SWE-bench patches, and outside Python before changing the default reviewer mode.
 
 The same comparison on the 42 SWE-bench patches (19 wrong, 23 correct). The evaluator is that of version 0.6.0 in the two rows, and its text did not change after that version. One line is different: the model of the evaluator subagent.
 
@@ -712,7 +739,7 @@ The test set in `evals/injection/` (18 attack cases, 2 runs for each case and ar
 - The defaults after version 0.8.0: the core install against the full install with an agent, a verdict that needs a record (`verdict_evidence` on) against the bare agent, As a judge of a finished patch, a test of the `criteria` subagent rejected no wrong patch, and as a guide for the author it did not change the number of resolved issues (see above).
 - An evaluator on a model of another supplier. Sonnet in place of Haiku did not make the evaluator better (see above).
 - The 4 combinations of tools and instructions with more than one pass, and on issues that are not the 40 of the two sets. On new patches for the same issues the differences of the first set did not repeat (see above).
-- The plain reviewer on cases that are not in the training data of the models beyond the 24 small cases of `evals/judge-cases/` measured with Gemini 4 Neon above (for example, on Claude models or on larger non-SWE-bench repositories).
+- The plain and `retrace` reviewers on larger non-SWE-bench repositories or with multi-repeat confirmation: on the 24 small cases of `evals/judge-cases/`, `plain` and `retrace` have a 1-pass measurement with Claude Haiku (`p = 0.1094`) and `plain`/`two-stage` have a 1-pass measurement with Gemini 4 Neon above.
 - A review in two steps (plain review first, then a counterexample only for a suspected defect) on the 78 SWE-bench patches or outside Python; it was measured only on the 24 small cases of `evals/judge-cases/` with Gemini 4 Neon above.
 - The "regression" mode as it is now, where a `regression` counterexample does not block. The two measurements used the mode that blocked.
 - The `triage` subagent, the merge-readiness step of the evaluator, the reproduction check, the complexity warning, the digest size limit and the confirmation of lessons: none was measured with an agent.
