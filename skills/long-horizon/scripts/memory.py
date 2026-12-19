@@ -113,6 +113,57 @@ HOOK_SCRIPT_RE = re.compile(r"(\S*?)(\.claude/hooks/[\w.-]+\.py|\.agents/skills/
 
 
 # ---------------------------------------------------------------- utilities
+def run_shell(cmd: str, timeout: float, input=None, capture_output: bool = False, **kw) -> subprocess.CompletedProcess:
+    """subprocess.run(cmd, shell=True, ...), but a timeout stops the whole process tree, not only the shell.
+
+    subprocess.run kills only its direct child. An agent CLI started through a shell leaves its own
+    children (a local server, a test runner) alive; they keep editing the workspace while it is judged
+    and keep the output pipes open, so run would also wait for them."""
+    if os.name == "nt":
+        kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    if input is not None:
+        kw["stdin"] = subprocess.PIPE
+    with subprocess.Popen(cmd, shell=True, **kw) as p:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(p)
+            out, err = _drain(p)
+            raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
+        except BaseException:
+            _kill_tree(p)
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def _kill_tree(p: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    p.kill()
+
+
+def _drain(p: subprocess.Popen):
+    """The output the tree wrote before it was stopped; gives up after 10 s if a process left the group."""
+    try:
+        return p.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        for f in (p.stdout, p.stderr):
+            if f:
+                f.close()
+        p.wait()
+        return None, None
+
+
 def enter_project_root() -> None:
     """Work from the project root when started in a subfolder (a hook, or an agent after `cd tests`).
 
@@ -1774,7 +1825,7 @@ def run_replay_base_tests(ref: str, cfg: dict, limit: int, timeout: int) -> Tupl
             p.write_bytes(data)
         _clear_pycache_for(list(base_bytes.keys()))
         try:
-            r = subprocess.run(test_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            r = run_shell(test_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=timeout, env=check_env())
             ok = r.returncode == 0
             out = (r.stdout + r.stderr)[-limit:]
@@ -1948,7 +1999,7 @@ def gate_checks(ref: str, cfg: dict, warnings: List[str], t0: float) -> None:
     for c in cfg.get("commands", []):
         timed_out = None
         try:
-            r = subprocess.run(c, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            r = run_shell(c, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=timeout, env=check_env())
             ok, out = r.returncode == 0, (r.stdout + r.stderr)
         except subprocess.TimeoutExpired:
@@ -2033,7 +2084,7 @@ def cmd_gated_run(a: argparse.Namespace) -> None:
     for n in range(1, rounds + 1):
         print(f"gated-run: agent round {n} of at most {rounds}", flush=True)
         try:
-            rc = subprocess.run(cmd, shell=True, input=prompt.encode("utf-8"), timeout=a.timeout).returncode
+            rc = run_shell(cmd, input=prompt.encode("utf-8"), timeout=a.timeout).returncode
         except subprocess.TimeoutExpired:
             rc = f"a timeout after {a.timeout}s"
         if rc != 0:
@@ -2190,7 +2241,7 @@ def set_base_options(a: argparse.Namespace) -> None:
 def run_check(test: str, cwd: Path, timeout: int, env: Optional[Dict[str, str]] = None) -> tuple:
     """(exit code or None for a timeout, output) of one check command."""
     try:
-        r = subprocess.run(test, shell=True, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+        r = run_shell(test, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout, env=check_env(env))
         return r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired:
