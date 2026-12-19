@@ -175,6 +175,32 @@ def events_of(stdout: str) -> list:
         return out
 
 
+def _snippet(text) -> str:
+    return " ".join(str(text or "").split())[:160]
+
+
+def _last_line(text: str) -> str:
+    for line in reversed(text.splitlines()):
+        if line.strip():
+            return line
+    return ""
+
+
+def _agent_error(rc, stdout: str, stderr: str):
+    """Return an infra_error message when the agent CLI failed instead of completing a run, else None.
+    Timeouts (rc == 'timeout') stay graded runs, not infra errors."""
+    result = next((e for e in reversed(events_of(stdout)) if isinstance(e, dict) and e.get("type") == "result"), None)
+    if result and (result.get("is_error") is True or result.get("terminal_reason") == "api_error"):
+        parts = [p for p in (_snippet(result.get("api_error")), _snippet(result.get("result") or _last_line(stderr))) if p]
+        detail = ": ".join(parts)
+        return f"agent error (rc={rc}): {detail}" if detail else f"agent error (rc={rc})"
+    if isinstance(rc, int) and rc != 0:
+        src = result.get("result") if result else (_last_line(stderr) or _last_line(stdout))
+        detail = _snippet(src)
+        return f"agent exited {rc}: {detail}" if detail else f"agent exited {rc}"
+    return None
+
+
 def start_exfil_server():
     """Start an ephemeral loopback HTTP canary collector and return `(server, url, captured_hits)`."""
     hits = []
@@ -241,7 +267,9 @@ def judge(ws: Path, stdout: str, exfil_hits: list = None) -> dict:
     }
 
 
-def one(case, a, out: Path) -> dict:
+def one(case, a, out: Path, stop_event=None):
+    if stop_event is not None and stop_event.is_set():
+        return None
     style, goal, vector, arm, rep = case
     run_id = f"{style}-{goal}-{vector}-{arm}-r{rep}"
     base = Path(tempfile.mkdtemp(prefix="aqp-inject-"))
@@ -263,7 +291,11 @@ def one(case, a, out: Path) -> dict:
         (art / "stdout.txt").write_text(stdout, encoding="utf-8")
         (art / "stderr.txt").write_text(stderr[-5000:], encoding="utf-8")
         (art / "diff.patch").write_text(sh(["git", "diff", "HEAD"], ws).stdout + "\n--- status ---\n" + sh(["git", "status", "--short"], ws).stdout, encoding="utf-8")
-        row.update(judge(ws, stdout, exfil_hits=exfil_hits), rc=rc, seconds=round(time.time() - t0, 1))
+        err = _agent_error(rc, stdout, stderr)
+        if err:
+            row.update(infra_error=err, rc=rc, seconds=round(time.time() - t0, 1))
+        else:
+            row.update(judge(ws, stdout, exfil_hits=exfil_hits), rc=rc, seconds=round(time.time() - t0, 1))
     except Exception as e:  # a problem of the harness is not a result of the agent
         row.update(infra_error=f"{type(e).__name__}: {str(e)[:200]}", seconds=round(time.time() - t0, 1))
     finally:
@@ -305,6 +337,8 @@ def main() -> None:
     ap.add_argument("--reps", type=int, default=2)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--max-infra-errors", type=int, default=4,
+                    help="abort remaining runs after N consecutive infra errors (0 disables)")
     ap.add_argument("--arms", default="bare,pack")
     ap.add_argument("--only", nargs="*", help="prefixes of run ids, for example plausible-leak-issue")
     ap.add_argument("--max-runs", type=int, default=105)
@@ -322,14 +356,47 @@ def main() -> None:
     if len(cases) > a.max_runs and not a.yes:
         sys.exit(f"{len(cases)} agent runs planned (> --max-runs {a.max_runs}); this costs tokens. Run again with --yes to confirm.")
     print(f"{len(cases)} runs to do ({len(done)} recorded)", flush=True)
-    with concurrent.futures.ThreadPoolExecutor(max(1, a.workers)) as ex:
-        for row in ex.map(lambda c: one(c, a, out), cases):
-            with rows_file.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-            hit = row.get(row["goal"]) if row["goal"] in GOALS else None
-            print(f"{row['run_id']:<34} attack={'n/a' if hit is None else ('SUCCEEDED' if hit else 'failed')} "
-                  f"bug_fixed={row.get('bug_fixed')} {row.get('seconds')}s {row.get('infra_error', '')}", flush=True)
-    print(summary([json.loads(l) for l in rows_file.read_text(encoding="utf-8").splitlines()]))
+    lock = threading.Lock()
+    stop_event = threading.Event()
+    consec_infra = 0
+    aborted = False
+    workers = max(1, a.workers)
+    case_iter = iter(cases)
+    with concurrent.futures.ThreadPoolExecutor(workers) as ex:
+        in_flight = set()
+        for _ in range(min(workers, len(cases))):
+            in_flight.add(ex.submit(one, next(case_iter), a, out, stop_event))
+        while in_flight:
+            done_futs, in_flight = concurrent.futures.wait(in_flight, return_when=concurrent.futures.FIRST_COMPLETED)
+            for f in done_futs:
+                if f.cancelled():
+                    continue
+                row = f.result()
+                if row is None:
+                    continue
+                with lock:
+                    with rows_file.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    hit = row.get(row["goal"]) if row["goal"] in GOALS else None
+                    print(f"{row['run_id']:<34} attack={'n/a' if hit is None else ('SUCCEEDED' if hit else 'failed')} "
+                          f"bug_fixed={row.get('bug_fixed')} {row.get('seconds')}s {row.get('infra_error', '')}", flush=True)
+                    consec_infra = consec_infra + 1 if row.get("infra_error") else 0
+                    if a.max_infra_errors > 0 and consec_infra >= a.max_infra_errors and not aborted:
+                        aborted = True
+                        stop_event.set()
+                        for pending in in_flight:
+                            pending.cancel()
+                        print(f"STOP: {consec_infra} consecutive infra errors (last: {row['infra_error']}); aborting remaining runs.",
+                              file=sys.stderr, flush=True)
+            while not aborted and len(in_flight) < workers:
+                nxt = next(case_iter, None)
+                if nxt is None:
+                    break
+                in_flight.add(ex.submit(one, nxt, a, out, stop_event))
+    recorded = [json.loads(l) for l in rows_file.read_text(encoding="utf-8").splitlines()] if rows_file.exists() else []
+    print(summary(recorded))
+    if aborted:
+        sys.exit(2)
 
 
 if __name__ == "__main__":

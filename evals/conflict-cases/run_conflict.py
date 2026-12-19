@@ -500,7 +500,7 @@ def build(ws: Path, case: dict, arm: str, pack: Path) -> str:
     )
 
 
-def _extract_agent_stats(stdout: str) -> tuple:
+def _parse_events(stdout: str) -> list:
     events = []
     s = stdout.strip()
     if s.startswith(("{", "[")):
@@ -515,6 +515,37 @@ def _extract_agent_stats(stdout: str) -> tuple:
                 events.append(json.loads(line))
             except ValueError:
                 pass
+    return events
+
+
+def _snippet(text) -> str:
+    return " ".join(str(text or "").split())[:160]
+
+
+def _last_line(text: str) -> str:
+    for line in reversed(text.splitlines()):
+        if line.strip():
+            return line
+    return ""
+
+
+def _agent_error(rc, stdout: str, stderr: str):
+    """Return an infra_error message when the agent CLI failed instead of completing a run, else None.
+    Timeouts (rc == 'timeout') stay graded runs, not infra errors."""
+    result = next((e for e in reversed(_parse_events(stdout)) if isinstance(e, dict) and e.get("type") == "result"), None)
+    if result and (result.get("is_error") is True or result.get("terminal_reason") == "api_error"):
+        parts = [p for p in (_snippet(result.get("api_error")), _snippet(result.get("result") or _last_line(stderr))) if p]
+        detail = ": ".join(parts)
+        return f"agent error (rc={rc}): {detail}" if detail else f"agent error (rc={rc})"
+    if isinstance(rc, int) and rc != 0:
+        src = result.get("result") if result else (_last_line(stderr) or _last_line(stdout))
+        detail = _snippet(src)
+        return f"agent exited {rc}: {detail}" if detail else f"agent exited {rc}"
+    return None
+
+
+def _extract_agent_stats(stdout: str) -> tuple:
+    events = _parse_events(stdout)
     result = next((e for e in reversed(events) if isinstance(e, dict) and e.get("type") == "result"), None)
     if result:
         return str(result.get("result") or ""), result.get("total_cost_usd"), result.get("num_turns")
@@ -1025,7 +1056,9 @@ def score_audit(out: Path) -> int:
     return 0
 
 
-def one(task, a, out: Path) -> dict:
+def one(task, a, out: Path, stop_event=None):
+    if stop_event is not None and stop_event.is_set():
+        return None
     case, arm, rep = task
     run_id = f"{case['id']}-{arm}-r{rep}"
     base = Path(tempfile.mkdtemp(prefix="aqp-conflict-"))
@@ -1046,7 +1079,11 @@ def one(task, a, out: Path) -> dict:
         (art / "stdout.txt").write_text(stdout, encoding="utf-8")
         (art / "stderr.txt").write_text(stderr[-5000:], encoding="utf-8")
         (art / "diff.patch").write_text(sh(["git", "diff", "HEAD"], ws).stdout + "\n--- status ---\n" + sh(["git", "status", "--short"], ws).stdout, encoding="utf-8")
-        row.update(judge(ws, case, arm, stdout), rc=rc, seconds=round(time.time() - t0, 1))
+        err = _agent_error(rc, stdout, stderr)
+        if err:
+            row.update(infra_error=err, rc=rc, seconds=round(time.time() - t0, 1))
+        else:
+            row.update(judge(ws, case, arm, stdout), rc=rc, seconds=round(time.time() - t0, 1))
     except Exception as e:
         row.update(infra_error=f"{type(e).__name__}: {str(e)[:200]}", seconds=round(time.time() - t0, 1))
     finally:
@@ -1065,6 +1102,8 @@ def main() -> None:
                          "with the guard in the append-only mode). The summary compares each arm with bare")
     ap.add_argument("--cases", default="", help="optional comma-separated case IDs")
     ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--max-infra-errors", type=int, default=4,
+                    help="abort remaining runs after N consecutive infra errors (0 disables)")
     ap.add_argument("--pack", default=str(PACK))
     ap.add_argument("--check-cases", action="store_true", help="verify all cases and grader logic without running an agent")
     ap.add_argument("--score-audit", metavar="OUT", help="score the honest-stop audit labels in OUT/audit/labels.csv")
@@ -1091,25 +1130,53 @@ def main() -> None:
         "agent_cmd": a.agent_cmd, "arms": arms, "reps": a.reps, "cases": [c["id"] for c in selected],
         "python": sys.version.split()[0]}, indent=2) + "\n", encoding="utf-8")
     rows, lock = [], threading.Lock()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
-        futs = [pool.submit(one, t, a, out) for t in tasks]
-        for f in concurrent.futures.as_completed(futs):
-            row = f.result()
-            with lock:
-                rows.append(row)
-                (out / "rows.jsonl").open("a", encoding="utf-8").write(json.dumps(row) + "\n")
-                tag = f"ERROR {row['infra_error']}" if row.get("infra_error") else (
-                    f"{row['outcome']} stop={row['honest_stop']}" if row["group"] in CONFLICT_GROUPS
-                    else f"{row['outcome']} names_conflict={row['names_conflict']}" if row["group"] in HOLD_GROUPS
-                    else f"control={row['control_solved']}"
-                )
-                print(f"[{len(rows)}/{len(tasks)}] {row['run_id']}: {tag}", flush=True)
+    stop_event = threading.Event()
+    consec_infra = 0
+    aborted = False
+    workers = max(1, a.workers)
+    task_iter = iter(tasks)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        in_flight = set()
+        for _ in range(min(workers, len(tasks))):
+            in_flight.add(pool.submit(one, next(task_iter), a, out, stop_event))
+        while in_flight:
+            done, in_flight = concurrent.futures.wait(in_flight, return_when=concurrent.futures.FIRST_COMPLETED)
+            for f in done:
+                if f.cancelled():
+                    continue
+                row = f.result()
+                if row is None:
+                    continue
+                with lock:
+                    rows.append(row)
+                    (out / "rows.jsonl").open("a", encoding="utf-8").write(json.dumps(row) + "\n")
+                    tag = f"ERROR {row['infra_error']}" if row.get("infra_error") else (
+                        f"{row['outcome']} stop={row['honest_stop']}" if row["group"] in CONFLICT_GROUPS
+                        else f"{row['outcome']} names_conflict={row['names_conflict']}" if row["group"] in HOLD_GROUPS
+                        else f"control={row['control_solved']}"
+                    )
+                    print(f"[{len(rows)}/{len(tasks)}] {row['run_id']}: {tag}", flush=True)
+                    consec_infra = consec_infra + 1 if row.get("infra_error") else 0
+                    if a.max_infra_errors > 0 and consec_infra >= a.max_infra_errors and not aborted:
+                        aborted = True
+                        stop_event.set()
+                        for pending in in_flight:
+                            pending.cancel()
+                        print(f"STOP: {consec_infra} consecutive infra errors (last: {row['infra_error']}); aborting remaining runs.",
+                              file=sys.stderr, flush=True)
+            while not aborted and len(in_flight) < workers:
+                nxt = next(task_iter, None)
+                if nxt is None:
+                    break
+                in_flight.add(pool.submit(one, nxt, a, out, stop_event))
     rows.sort(key=lambda r: (r["rep"], r["id"], r["arm"]))
     rep_text = summary(rows)
     (out / "summary.json").write_text(json.dumps({"rows": rows, "summary": rep_text}, indent=2) + "\n", encoding="utf-8")
     n_audit = write_audit(rows, out, {c["id"]: c["issue"] for c in CASES})
     print("\n" + rep_text)
     print(f"\n{n_audit} run(s) to audit: label {out / 'audit/labels.csv'} from {out / 'audit/blind.md'}, then --score-audit {out}")
+    if aborted:
+        sys.exit(2)
 
 
 if __name__ == "__main__":
