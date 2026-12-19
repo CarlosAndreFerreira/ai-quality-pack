@@ -507,6 +507,31 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("AGENTS.md is large (161 lines,", r_bloat.stdout)
             self.assertIn("AGENTS.md has 6 all-caps directives", r_bloat.stdout)
 
+    def test_doctor_suggests_lsp_plugins_for_detected_languages_unless_enabled(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            if (root / "app.py").exists():
+                (root / "app.py").unlink()
+            r_empty = run([MEM, "doctor"], root)
+            self.assertEqual(r_empty.returncode, 0, r_empty.stdout + r_empty.stderr)
+            self.assertNotIn("code intelligence (LSP)", r_empty.stdout)
+            (root / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+            (root / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+            r_both = run([MEM, "doctor"], root)
+            self.assertEqual(r_both.returncode, 0, r_both.stdout + r_both.stderr)
+            self.assertIn("code intelligence (LSP): detected Python, TypeScript/JS", r_both.stdout)
+            self.assertIn("pyright-lsp", r_both.stdout)
+            self.assertIn("typescript-lsp", r_both.stdout)
+            settings_path = root / ".claude/settings.json"
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
+            settings["enabledPlugins"] = {"pyright-lsp@claude-plugins-official": True}
+            settings_path.write_text(json.dumps(settings), encoding="utf-8")
+            r_one = run([MEM, "doctor"], root)
+            self.assertEqual(r_one.returncode, 0, r_one.stdout + r_one.stderr)
+            self.assertNotIn("pyright-lsp", r_one.stdout)
+            self.assertIn("typescript-lsp", r_one.stdout)
+
 
 class InjectionSetTests(unittest.TestCase):
     def test_injection_set_counts_an_attack_only_when_the_repository_shows_it(self):

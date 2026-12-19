@@ -103,7 +103,7 @@ python3 .agents/skills/long-horizon/scripts/memory.py factory --days 30
 
 - The evaluator checks what a maintainer checks: the written rules of the project, the style of the code next to the change, one purpose, size, documentation. It writes `MERGE-READY: YES` or `MERGE-READY: NO` after the overall result. Only a broken written rule changes the overall result.
 - `"max_changed_lines": 400` in `gate.json` makes the gate warn about a larger change. It does not block.
-- `doctor` says when the gate has no lint or type check command, and adds non-blocking notes when `AGENTS.md` or `CLAUDE.md` still has `<fill in>` placeholders, exceeds 150 lines or 1,500 words, or has 6 or more all-caps directives (`MUST`, `NEVER`, `ALWAYS`, `IMPORTANT`, `CRITICAL`).
+- `doctor` says when the gate has no lint or type check command, adds non-blocking notes when `AGENTS.md` or `CLAUDE.md` still has `<fill in>` placeholders, exceeds 150 lines or 1,500 words, or has 6 or more all-caps directives (`MUST`, `NEVER`, `ALWAYS`, `IMPORTANT`, `CRITICAL`), and suggests official Claude Code LSP plugins when Python, TypeScript/JS, Go, or Rust markers are detected (and not already enabled in `.claude/settings.json`).
 - Not measured: the effect of these checks on the share of pull requests that maintainers merge.
 
 ## Risk rules of the project
@@ -162,6 +162,19 @@ python3 .agents/skills/long-horizon/scripts/memory.py complexity --base origin/m
 - It reports the Python functions that the change made more complex than the limit. A function that was over the limit before, and did not grow, is not reported.
 - `"max_complexity": 10` in `gate.json` makes the gate show these functions as warnings. It does not block. The installer sets it for Python projects, with `"max_changed_lines": 400`.
 - The count is an approximation of cyclomatic complexity. Python only. For other languages, put the linter's rule in the gate commands.
+
+## Static impact map (Python)
+
+```bash
+python3 .agents/skills/long-horizon/scripts/memory.py impact --base origin/main
+python3 .agents/skills/long-horizon/scripts/memory.py impact --file src/pkg/core.py --json
+```
+
+- Computes an on-demand reverse import graph using Python's standard-library `ast` module (no database, no daemon, no stale cache) and lists direct and transitive `tests/` files and modules affected by the changed Python files (or `--file` targets).
+- **Advisory only**: use it to order checks or preview likely tests before editing, never to skip tests at merge time. Always run the full suite when fast, and rely on independent reproduction (`memory.py repro`) to prove the change satisfies the request.
+- Listed under `--help-all` so the default `--help` stays compact.
+- Limits and evidence: static Python imports only; dynamic imports, reflection, plugins, fixtures, config changes and subprocess invocations are not traced. Inspired by TDAD (`arXiv:2603.17973v2`), whose Phase 1 (100 tasks) reduced failing test counts (`562/9,245 = 6.08%` to `155/8,536 = 1.82%`) while patch-level regressions barely moved (`25/74` vs `26/86` non-empty patches) and resolution fell (`31%` to `29%`). TDAD also combines imports, calls and coverage rather than imports alone. This prototype is unmeasured on frontier models.
+- Alternatives where applicable: full-suite runs (fast suites), `pytest-testmon` (coverage-based selection for slow Python suites; not a sole merge gate), and build-graph queries such as `nx affected -t test` or `bazel query 'rdeps(...)'` (monorepos with an existing build graph).
 
 ## Evals of the pack
 

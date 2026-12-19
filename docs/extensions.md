@@ -22,6 +22,15 @@ A semantic layer generated from database metadata (business terms → columns, c
 - Not for: code quality. It is unrelated to this pack's purpose.
 - Repo: https://github.com/NVIDIA/auto-ontology (no external pull requests accepted).
 
+## Persistent CodeGraph / structural index MCPs — code localization extensions
+In *Code Isn't Memory* (`arXiv:2606.22417`), enabling a structural AST + vector + BM25 + graph index inside the same harness raised Claude Opus 4.7 resolution from 41.9% to 50.4% (p = 0.003), strongest on tasks touching 3+ files; against the external grep-based OpenCode comparator it was 50.4% vs 45.3% (p = 0.087, not established superiority).
+- Use when: a team has a demonstrated code-localization bottleneck, as an optional external MCP server or LSP plugin. It addresses navigation, not gate verification.
+- Not built into the pack: Tree-sitter grammars, vector/graph stores and incremental index-sync daemons conflict with this pack's zero-dependency stdlib-only design.
+- External test-selection alternatives that beat static import graphs where applicable:
+  - **`pytest-testmon`**: coverage-based test selection for slow Python suites (stores `.testmondata`; does not track static files or external services, so never use it as the sole merge gate).
+  - **Build-graph queries** (`nx affected -t test`, `bazel query 'rdeps(...)'`): reuse the dependency graph a monorepo already maintains instead of re-inferring imports.
+  - For zero-setup advisory checks in Python, `memory.py impact` provides an on-demand AST import-to-test map with zero external state.
+
 ## Evaluated and not adopted
 - **MIT Recursive Language Models**: an inference strategy for multi-million-token inputs. Coding agents already handle context with search and selective reads, and the cost has a long tail.
 - **Microsoft Agent Framework / Copilot harness**: an agent runtime, not portable skills. Its building blocks (file memory, progressive skills, plan/execute todos, tool approval) confirm this pack's design. `microsoft/skills` is Azure-specific.

@@ -674,6 +674,50 @@ class MemoryAndComplexityTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout)  # a warning: a person decides
             self.assertIn("gate WARNING: app.py: `new_and_complex` has complexity 9", r.stdout)
 
+    def test_impact_maps_direct_and_transitive_python_tests(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            (root / "src/pkg").mkdir(parents=True)
+            (root / "tests").mkdir()
+            (root / "src/pkg/__init__.py").write_text("", encoding="utf-8")
+            (root / "src/pkg/core.py").write_text("def calc(x):\n    return x + 1\n", encoding="utf-8")
+            (root / "src/pkg/service.py").write_text("from .core import calc\ndef run(x):\n    return calc(x)\n", encoding="utf-8")
+            (root / "src/pkg/cycle_a.py").write_text("from . import cycle_b\n", encoding="utf-8")
+            (root / "src/pkg/cycle_b.py").write_text("from . import cycle_a\n", encoding="utf-8")
+            (root / "tests/test_core.py").write_text("from pkg import (\n    core,\n)\n", encoding="utf-8")
+            (root / "tests/test_service.py").write_text("from pkg.service import run\n", encoding="utf-8")
+            (root / "tests/test_unrelated.py").write_text("import os\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init"], cwd=root, check=True, capture_output=True)
+            r_clean = run([MEM, "impact"], root)
+            self.assertEqual(r_clean.returncode, 0, r_clean.stderr)
+            self.assertIn("no changed Python files", r_clean.stdout)
+            r_json = run([MEM, "impact", "--file", "src/pkg/core.py", "--json"], root)
+            self.assertEqual(r_json.returncode, 0, r_json.stderr)
+            data = json.loads(r_json.stdout)
+            self.assertEqual(data["impacted_tests"], [
+                {"path": "tests/test_core.py", "depth": 1},
+                {"path": "tests/test_service.py", "depth": 2},
+            ])
+            self.assertEqual(data["impacted_modules"], [{"path": "src/pkg/service.py", "depth": 1}])
+            (root / "src/pkg/core.py").write_text("def calc(x):\n    return x + 2\n", encoding="utf-8")
+            (root / "tests/test_unrelated.py").write_text("import os\nassert os\n", encoding="utf-8")
+            r_diff = run([MEM, "impact"], root)
+            self.assertEqual(r_diff.returncode, 0, r_diff.stderr)
+            self.assertIn("tests/test_core.py (direct)", r_diff.stdout)
+            self.assertIn("tests/test_service.py (transitive, depth 2)", r_diff.stdout)
+            self.assertIn("src/pkg/service.py (direct)", r_diff.stdout)
+            self.assertIn("changed tests (1):\n  tests/test_unrelated.py", r_diff.stdout)
+            r_cycle = run([MEM, "impact", "--file", "src/pkg/cycle_a.py", "--json"], root)
+            self.assertEqual(r_cycle.returncode, 0, r_cycle.stderr)
+            self.assertEqual(json.loads(r_cycle.stdout)["impacted_modules"], [{"path": "src/pkg/cycle_b.py", "depth": 1}])
+            r_init = run([MEM, "impact", "--file", "src/pkg/__init__.py", "--json"], root)
+            self.assertEqual(r_init.returncode, 0, r_init.stderr)
+            init_data = json.loads(r_init.stdout)
+            self.assertIn({"path": "src/pkg/service.py", "depth": 1}, init_data["impacted_modules"])
+            self.assertIn({"path": "tests/test_service.py", "depth": 1}, init_data["impacted_tests"])
+
     def test_python_profile_gate_has_the_size_and_complexity_limits(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

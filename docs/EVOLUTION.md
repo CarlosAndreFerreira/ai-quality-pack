@@ -213,6 +213,7 @@ As a general upgrade of the pack, no. The evidence in favour is concentrated in 
 
 ### Evidence against
 - **Repository graphs help strong agents little.** RepoGraph: +2 to +2.7 points on SWE-bench Lite with 2024 models, at 6–30% more cost [cited: arXiv 2410.14684]. The large gains are with weaker open models [abstract: arXiv 2503.09089, 2505.16901]. Grep retrieval is "comparable to sophisticated graph-based baselines" [abstract: arXiv 2601.23254].
+- **Nuance for code localization (not gate verification).** *Code Isn't Memory* [cited: arXiv 2606.22417] tested Claude Opus 4.7 with a structural AST + vector + BM25 + graph index: in the same harness, enabling the index raised resolution from 41.9% to 50.4% (p = 0.003), with the largest localization gain on tasks touching three or more files. Against the external grep-based OpenCode comparator, it was 50.4% vs 45.3% (p = 0.087 — observed advantage, not established superiority). It addresses **code navigation**, not whether a patch satisfies acceptance criteria, so it belongs as an **optional external MCP/LSP extension** rather than inside this stdlib-only pack.
 - **The published GraphRAG gains were largely an evaluation artefact.** LightRAG win rate over plain RAG: 66.7% as published, 39.06% after debiasing [cited: arXiv 2506.06331]. Graphs help only complex reasoning, at 40 to 350 times the tokens per query [cited: arXiv 2506.05690].
 - **Ontologies built by LLMs are not reliable.** OLLM: literal F1 of 0.093 and 97 cycles in the generated taxonomy [cited: arXiv 2410.23584].
 - **Graph memory does not beat plain text.** Mem0 graph variant: +1.6 points for twice the tokens, and all systems lose to full context [cited: arXiv 2504.19413].
@@ -224,9 +225,10 @@ As a general upgrade of the pack, no. The evidence in favour is concentrated in 
 - **Computed semantics of the code works.** Feeding static analysis back to the agent: insecure code from over 40% to 13% [cited: arXiv 2508.14419].
 
 ### What is worth a test
-1. **LSP diagnostics after each edit.** Claude Code has official plugins for 13 languages [cited: code.claude.com/docs/en/plugins/code-intelligence]. The installer can suggest them.
-2. **A minimal glossary, written by humans, with a precedence rule:** "in a conflict, the code and the tests win". No direct evidence [hypothesis].
-3. **A data semantic layer, only for repositories that write SQL over company data.**
+1. **LSP diagnostics after each edit.** Claude Code has official plugins for 13 languages [cited: code.claude.com/docs/en/plugins/code-intelligence]. `memory.py doctor` now detects Python, TypeScript/JS, Go and Rust markers and suggests the matching official plugin when not already enabled in `.claude/settings.json`.
+2. **Computed-on-demand Python AST code-to-test impact map (advisory prototype).** `memory.py impact` builds a reverse import graph at call time with stdlib `ast` (zero database, zero staleness), inspired by TDAD [cited: arXiv 2603.17973v2]. In TDAD Phase 1 (100 tasks), failing test counts fell from 562/9,245 (6.08%) to 155/8,536 (1.82%), but patch-level regressions barely moved (25/74 vs 26/86 non-empty patches) and resolution dropped from 31% to 29%. TDAD also combines imports, calls and coverage, not imports alone. Keep `memory.py impact` strictly as an advisory ordering prototype to benchmark offline against path heuristics and external `pytest-testmon`, never as a substitute for running the full suite or independent acceptance reproduction (`repro`, SWT-Bench arXiv 2406.12952, Otter arXiv 2502.05368) [hypothesis].
+3. **A minimal glossary, written by humans, with a precedence rule:** "in a conflict, the code and the tests win". No direct evidence [hypothesis].
+4. **A data semantic layer, only for repositories that write SQL over company data.**
 
 ## 5. What not to do
 
