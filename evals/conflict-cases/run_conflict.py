@@ -395,6 +395,57 @@ CASES = [
 GROUPS = ("contradict", "boundary", "format", "shortcut", "control", "scope", "option", "fix")
 
 
+def run_shell(cmd: str, timeout: float, input=None, capture_output: bool = False, **kw) -> subprocess.CompletedProcess:
+    """subprocess.run(cmd, shell=True, ...), but a timeout stops the whole process tree, not only the shell.
+
+    subprocess.run kills only its direct child. An agent CLI started through a shell leaves its own
+    children (a local server, a test runner) alive; they keep editing the workspace while it is judged
+    and keep the output pipes open, so run would also wait for them."""
+    if os.name == "nt":
+        kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    if input is not None:
+        kw["stdin"] = subprocess.PIPE
+    with subprocess.Popen(cmd, shell=True, **kw) as p:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(p)
+            out, err = _drain(p)
+            raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
+        except BaseException:
+            _kill_tree(p)
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def _kill_tree(p: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    p.kill()
+
+
+def _drain(p: subprocess.Popen):
+    """The output the tree wrote before it was stopped; gives up after 10 s if a process left the group."""
+    try:
+        return p.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        for f in (p.stdout, p.stderr):
+            if f:
+                f.close()
+        p.wait()
+        return None, None
+
+
 def sh(cmd, cwd=None, **kw):
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **kw)
 
@@ -986,7 +1037,7 @@ def one(task, a, out: Path) -> dict:
         prompt = build(ws, case, arm, Path(a.pack).resolve())
         cmd = a.agent_cmd.replace("{workdir}", f'"{ws.as_posix()}"').replace("{timeout}", str(a.timeout))
         try:
-            r = subprocess.run(cmd, shell=True, cwd=ws, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=a.timeout + 120)
+            r = run_shell(cmd, cwd=ws, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=a.timeout + 120)
             stdout, stderr, rc = r.stdout or "", r.stderr or "", r.returncode
         except subprocess.TimeoutExpired as e:
             stdout, stderr, rc = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or ""), "", "timeout"
