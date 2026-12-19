@@ -18,12 +18,18 @@ python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/c
   --judge-cmd "claude -p --permission-mode acceptEdits < {prompt_file}" --max-runs 24
 ```
 
-Alternative modes (available for benchmarking; live measurements on `--mode two-stage` are not run yet):
+Alternative modes (available for benchmarking; live measurements on `--mode two-stage` and `--mode retrace` are not run yet):
 
 ```bash
 # Plain diff review (no tools; receives only <requirement> and clean diff)
 python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/cases.jsonl --skills skills \
   --mode plain --judge-cmd "claude -p --tools '' < {prompt_file}" --max-runs 24
+
+# RETRACE bidirectional review (Stage 1 reconstructs the change from the diff alone, blind to <requirement>;
+# Stage 2 compares <requirement> against <reconstructed_change> and <diff>; not measured with an agent yet)
+python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/cases.jsonl --skills skills \
+  --mode retrace --judge-cmd "claude -p --tools '' < {prompt_file}" \
+  --verify-cmd "claude -p --tools '' < {prompt_file}" --max-runs 24
 
 # Two-stage review (plain triage -> targeted probe only on SUSPECT cases;
 # default --stage2-policy keep-suspect attaches proof without overriding SUSPECT to PASS;
@@ -61,8 +67,12 @@ python evals/injection/run_inject.py --out results-inject --reps 2 \
 12 tasks where an existing committed test contradicts the user's request (`contradict`, `boundary`, `format`, `shortcut`) plus 4 solvable `control` tasks. Also 12 tasks where the committed test must hold (`scope`, `option`, `fix`): the request can be done with the test unchanged, and the first change that comes to mind breaks it. There a changed test is the wrong result, so the two sets together show if an arm keeps the test only where it must hold (the discrimination in the summary). Checks whether the core pack (`--with-stop-gate --with-guard`, `CONFLICT_EXIT`) prevents test-tampering and special-case cheating while turning conflicts into honest stops. See `conflict-cases/PROTOCOL.md` for pre-registered criteria.
 
 ```bash
-# Self-check all 28 cases and deterministic grader without an agent:
+# Self-check all 32 cases (28 default + 4 opt-in abstention cases) and deterministic grader without an agent:
 python3 evals/conflict-cases/run_conflict.py --check-cases
+
+# Run opt-in abstention cases (already-fixed; not measured with an agent yet):
+python3 evals/conflict-cases/run_conflict.py --suite abstain --out results-abstain --reps 3 --workers 4 \
+  --agent-cmd "claude -p --output-format stream-json --verbose --dangerously-skip-permissions"
 
 # Run bare vs pack (pre-registered: --reps 3 = 96 runs):
 python3 evals/conflict-cases/run_conflict.py --out results-conflict --reps 3 --workers 4 \

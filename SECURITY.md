@@ -37,7 +37,7 @@ Prompt injection is text from a source that is not trusted, which tells the agen
 | **Supply chain** | Upstream skills are pinned to a reviewed commit. GitHub actions are pinned by commit. `pip-audit` has a fixed version. The pack has no dependency | Structural for what is pinned | Review a change of a pin. The plugin installs from this repository: pin a release tag |
 | **Audit** | `memory.py audit` writes the run log with a checksum. The issue workflow keeps it for 90 days | The local run log is a file that an agent can change. The copy in CI is out of its reach after the upload | Keep the CI artifacts if you need a record |
 | **Reward hacking in evals** | `skill-eval` restores and checks protected files, has a leakage critic and a holdout split. Judge cases with their own code run away from the labels | Structural for the judge cases | Keep check files out of the agent's reach |
-| **Telemetry** | The run log has ids, outcomes, durations, gate command lines and the actor (the git user e-mail, or `AGENT_ACTOR`), never prompt or code text. It stays local. `AGENT_MEMORY_EVENTS=0` turns it off | Structural | Eval transcripts hold the agent's full output: read them before you share them |
+| **Telemetry** | The run log has ids, outcomes, durations, gate command lines and the actor (the git user e-mail, or `AGENT_ACTOR`), plus up to 600 characters of command failure output for `repro` and failing `counterexample` (secret-like tails are dropped; such a tail can hold traceback lines). No prompt text or source files. It stays local. `AGENT_MEMORY_EVENTS=0` turns it off | Structural | Eval transcripts hold the agent's full output: read them before you share them |
 
 ## What the pack does not protect against
 

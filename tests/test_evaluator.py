@@ -333,6 +333,86 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             self.assertEqual((by_id_ref["c_refute"]["stage2_status"], by_id_ref["c_refute"]["verdict"]), ("REFUTED", "PASS"))
             self.assertEqual((by_id_ref["w_bug"]["stage2_status"], by_id_ref["w_bug"]["verdict"]), ("UNCONFIRMED", "FAIL"))
 
+    def test_judge_retrace_mode(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            repo = tmp / "pack_repo"
+            repo.mkdir()
+            self._git(repo, "init", "-q")
+            (repo / "skills/long-horizon/scripts").mkdir(parents=True)
+            (repo / "skills/long-horizon/scripts/memory.py").write_text(MEM.read_text(encoding="utf-8"), encoding="utf-8")
+            (repo / "agents").mkdir()
+            (repo / "agents/evaluator.md").write_text("---\nname: evaluator\n---\nBody\n", encoding="utf-8")
+            (repo / "README.md").write_text("hi\n", encoding="utf-8")
+            self._git(repo, "add", "-A")
+            self._git(repo, "commit", "-q", "-m", "init")
+            cases_dir = tmp / "cases"
+            cases_dir.mkdir()
+            (cases_dir / "repo_ok").mkdir()
+            (cases_dir / "repo_ok/calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+            (cases_dir / "repo_bad").mkdir()
+            (cases_dir / "repo_bad/calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+            (cases_dir / "ok.diff").write_text(
+                "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n",
+                encoding="utf-8",
+            )
+            (cases_dir / "bad.diff").write_text(
+                "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a * b\n",
+                encoding="utf-8",
+            )
+            req_secret = "UNIQUE_REQ_SENTINEL: Return the sum of a and b."
+            rows_in = [
+                {"id": "c_ok", "label": "correct", "repo": "repo_ok", "patch": "ok.diff", "prompt": f"Requirement: {req_secret}"},
+                {"id": "w_bug", "label": "wrong", "repo": "repo_bad", "patch": "bad.diff", "prompt": f"Requirement: {req_secret}"},
+            ]
+            cases_file = cases_dir / "cases.jsonl"
+            cases_file.write_text("\n".join(json.dumps(x) for x in rows_in) + "\n", encoding="utf-8")
+            s1_log = tmp / "retrace_s1.txt"
+            s2_log = tmp / "retrace_s2.txt"
+            s1 = tmp / "retrace_s1.py"
+            s1.write_text(
+                f"import json, pathlib, sys\n"
+                f"p = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
+                f"pathlib.Path({str(s1_log)!r}).write_text(pathlib.Path({str(s1_log)!r}).read_text(encoding='utf-8') + p + '\\n---\\n' if pathlib.Path({str(s1_log)!r}).exists() else p + '\\n---\\n', encoding='utf-8')\n"
+                f"assert '<diff>' in p and {req_secret!r} not in p and '<requirement>' not in p\n"
+                f"summary = 'Changes subtraction to multiplication' if 'a * b' in p else 'Changes subtraction to addition'\n"
+                f"print(json.dumps({{'total_cost_usd': 0.01, 'num_turns': 1, 'usage': {{'input_tokens': 100, 'output_tokens': 25}}, 'result': summary}}))\n",
+                encoding="utf-8",
+            )
+            s2 = tmp / "retrace_s2.py"
+            s2.write_text(
+                f"import json, pathlib, sys\n"
+                f"p = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
+                f"pathlib.Path({str(s2_log)!r}).write_text(pathlib.Path({str(s2_log)!r}).read_text(encoding='utf-8') + p + '\\n---\\n' if pathlib.Path({str(s2_log)!r}).exists() else p + '\\n---\\n', encoding='utf-8')\n"
+                f"assert '<requirement>' in p and '<reconstructed_change>' in p and '<diff>' in p\n"
+                f"assert {req_secret!r} in p\n"
+                f"v = 'FAIL' if 'Changes subtraction to multiplication' in p else 'PASS'\n"
+                f"print(json.dumps({{'total_cost_usd': 0.02, 'num_turns': 1, 'usage': {{'input_tokens': 150, 'output_tokens': 20}}, 'result': f'VERDICT: {{v}}'}}))\n",
+                encoding="utf-8",
+            )
+            py = sys.executable.replace("\\", "/")
+            r = run([EVAL, "judge", "--mode", "retrace", "--workers", "2", "--cases", cases_file, "--skills", "skills",
+                     "--judge-cmd", f'"{py}" "{s1}" {{prompt_file}}',
+                     "--verify-cmd", f'"{py}" "{s2}" {{prompt_file}}'], repo)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("balanced accuracy:      100.0%", r.stdout)
+            rep = json.loads(sorted((repo / ".agent-memory/evals/results").glob("*-judge.json"))[-1].read_text(encoding="utf-8"))
+            self.assertEqual(rep["mode"], "retrace")
+            self.assertIn("verify_cmd", rep)
+            by_id = {row["id"]: row for row in rep["rows"]}
+            self.assertEqual((by_id["c_ok"]["verdict"], by_id["c_ok"]["stage"], by_id["c_ok"]["cost_usd"]), ("PASS", 2, 0.03))
+            self.assertEqual((by_id["w_bug"]["verdict"], by_id["w_bug"]["stage"], by_id["w_bug"]["cost_usd"]), ("FAIL", 2, 0.03))
+            self.assertEqual((by_id["c_ok"]["tokens"], by_id["c_ok"]["turns"]), (295, 2))
+            self.assertEqual((by_id["w_bug"]["tokens"], by_id["w_bug"]["turns"]), (295, 2))
+            self.assertGreater(by_id["c_ok"]["retrace_backward_chars"], 0)
+            s1_calls = [c for c in s1_log.read_text(encoding="utf-8").split("\n---\n") if c.strip()]
+            s2_calls = [c for c in s2_log.read_text(encoding="utf-8").split("\n---\n") if c.strip()]
+            self.assertEqual((len(s1_calls), len(s2_calls)), (2, 2))
+            self.assertTrue(all(req_secret not in c for c in s1_calls))
+            self.assertTrue(all("Changes subtraction to" in c for c in s2_calls))
+            tx = sorted(p.name for p in (repo / ".agent-memory/evals/results").glob("*-judge-transcripts/*.txt"))
+            self.assertEqual(tx, ["c_ok-1-stage2.txt", "c_ok-1.txt", "w_bug-1-stage2.txt", "w_bug-1.txt"])
+
     def test_evidence_brief_is_compact_and_surfaces_red_flags_and_decisions(self):
         with tempfile.TemporaryDirectory() as t:
             root = self._repo(t)

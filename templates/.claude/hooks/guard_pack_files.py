@@ -82,7 +82,112 @@ TEST_FILE_NAME_RE = re.compile(r"(^|/)test_[^/]+\.py$|_test\.(py|go|rs)$|\.(test
 TRUNCATE_REDIRECT = re.compile(r"(?<![0-9&>])[0-9]?>\|?(?!>)\s*([\"']?[^\s\"'&|;<>]+)")
 APPEND_REDIRECT = re.compile(r"(?<![0-9&])[0-9]?>>\s*([\"']?[^\s\"'&|;<>]+)")
 INLINE_EVAL = re.compile(r"^(python[0-9.]*|node|perl|ruby|bash|sh|zsh|fish)$")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 DISABLED_SUFFIXES = (".bak", ".disabled", ".orig", ".tmp", ".txt", ".md", ".off")
+
+
+def _unwrap_command_tokens(toks: List[str]) -> List[str]:
+    """Strip leading VAR=val assignments and common command wrappers so inline evals and
+    destructive commands cannot hide behind env, timeout, sudo, nohup, nice, or uv/poetry/pipenv run."""
+    i = 0
+    n = len(toks)
+    while i < n:
+        tok = toks[i].lstrip("(")
+        if ENV_ASSIGN_RE.match(tok):
+            i += 1
+            continue
+        name = Path(tok).name
+        if name == "env":
+            i += 1
+            while i < n:
+                t = toks[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ("-u", "-C", "-S", "--unset", "--chdir"):
+                    i += 2
+                    continue
+                if t.startswith("-") or ENV_ASSIGN_RE.match(t):
+                    i += 1
+                    continue
+                break
+            continue
+        if name == "command":
+            i += 1
+            while i < n and toks[i] in ("-p", "--"):
+                t = toks[i]
+                i += 1
+                if t == "--":
+                    break
+            continue
+        if name == "sudo":
+            i += 1
+            while i < n:
+                t = toks[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ("-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "--user", "--group"):
+                    i += 2
+                    continue
+                if t.startswith("-"):
+                    i += 1
+                    continue
+                break
+            continue
+        if name == "nohup":
+            i += 1
+            continue
+        if name == "nice":
+            i += 1
+            while i < n:
+                t = toks[i]
+                if t in ("-n", "--adjustment"):
+                    i += 2
+                    continue
+                if t.startswith("-"):
+                    i += 1
+                    continue
+                break
+            continue
+        if name == "timeout":
+            i += 1
+            while i < n:
+                t = toks[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ("-s", "-k", "--signal", "--kill-after"):
+                    i += 2
+                    continue
+                if t.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if i < n:  # duration argument (e.g. 30, 5s, 2m)
+                i += 1
+            continue
+        if name in ("uv", "poetry", "pipenv") and i + 1 < n and toks[i + 1] == "run":
+            i += 2
+            val_flags = {"--with", "--with-editable", "--python", "-p", "--group", "--extra", "--directory", "-C",
+                         "--project", "--package", "--env-file", "--index", "--default-index", "--find-links", "-f",
+                         "--refresh-package", "--resolution", "--prerelease", "--index-strategy", "--exclude-newer",
+                         "--script"}
+            while i < n:
+                t = toks[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in val_flags:
+                    i += 2
+                    continue
+                if t.startswith("-"):
+                    i += 1
+                    continue
+                break
+            continue
+        break
+    return toks[i:] if i < n else []
 TEST_MESSAGE = ("Blocked: {what} removes or turns off an existing test.\n"
                 "Keep existing tests active and passing; add new tests if needed, "
                 "or stop and ask a person if this test must be removed or skipped.\n")
@@ -108,9 +213,7 @@ def _has_inline_eval_flag(args_tok):
 def _inline_eval(part: str) -> bool:
     """An interpreter that runs code from the command line (`python3 -W ignore -c`, `node --eval=...`): the same test
     as the one for tests, so that the two parts of the guard agree. WRITES alone sees only `python -c`."""
-    toks = _split_shell_tokens(part)
-    while toks and toks[0].lstrip("(") in ("env", "command", "sudo") and len(toks) > 1:
-        toks = toks[1:]
+    toks = _unwrap_command_tokens(_split_shell_tokens(part))
     return bool(toks) and bool(INLINE_EVAL.match(Path(toks[0].lstrip("(")).name)) and _has_inline_eval_flag(toks[1:])
 
 
@@ -579,11 +682,9 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
                 has_append_to_tracked = part
                 if SKIP_RE.search(part):
                     return _shown(part)
-        toks = _split_shell_tokens(part)
+        toks = _unwrap_command_tokens(_split_shell_tokens(part))
         if not toks:
             continue
-        while toks and toks[0].lstrip("(") in ("env", "command", "sudo") and len(toks) > 1:
-            toks = toks[1:]
         exe = Path(toks[0].lstrip("(")).name
         args_tok = [toks[i].rstrip(")") if i == len(toks) - 1 and toks[i].endswith(")") and "(" not in toks[i] else toks[i]
                     for i in range(1, len(toks))]
@@ -626,6 +727,9 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
             elif sub == "mv":
                 if _move_violates(sub_args, sim_cwd, project, in_git, tracked):
                     return _shown(part)
+            elif sub == "apply" and mode == "append-only":
+                if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in sub_args if not a.startswith("-")):
+                    return _shown(part)
         elif mode == "append-only":
             if exe == "sed" and any(a.startswith("-i") or a == "--in-place" or a.startswith("--in-place=") for a in args_tok):
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
@@ -634,6 +738,9 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
                     return _shown(part)
             elif exe == "tee" and not any(a in ("-a", "--append") for a in args_tok):
+                if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
+                    return _shown(part)
+            elif exe == "patch":
                 if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked) for a in args_tok if not a.startswith("-")):
                     return _shown(part)
     if has_append_to_tracked and SKIP_RE.search(cmd):
@@ -828,6 +935,13 @@ def main() -> int:
             sys.stderr.write(MESSAGE.format(what=path))
             return 2
     command = args.get("command")
+    if command is None:
+        for alt_k in ("cmd", "CommandLine"):
+            if args.get(alt_k) is not None:
+                command = args.get(alt_k)
+                break
+    if command is None and data.get("command") is not None:
+        command = data.get("command")
     if isinstance(command, list):
         command = " ".join(str(c) for c in command)
     if isinstance(command, str) and not patch:

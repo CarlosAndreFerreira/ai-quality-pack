@@ -131,6 +131,37 @@ class SecurityTests(unittest.TestCase):
             r = run([GUARD], root, stdin=payload, env={"CLAUDE_PROJECT_DIR": str(root), "AGENT_PACK_UNLOCK": "1"})
             self.assertEqual(r.returncode, 0)                        # a person unlocked it for this session
 
+    def test_guard_unwraps_command_prefixes_and_skill_shell_payloads(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            (root / "tests").mkdir()
+            (root / "tests/test_app.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n", encoding="utf-8")
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A"], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base"], cwd=root, check=True)
+            blocked = [
+                ("Bash", {"command": "FOO=1 python3 -c \"open('.claude/settings.json','w').write('{}')\""}),
+                ("Bash", {"command": "env -u BAR python3 -c \"open('.agent-memory/gate.json','w').write('{}')\""}),
+                ("Bash", {"command": "uv run python3 -c \"open('tests/test_app.py','w').write('')\""}),
+                ("Bash", {"command": "uv run --with pytest python3 -c \"open('.claude/settings.json','w').write('{}')\""}),
+                ("Bash", {"command": "timeout 30 rm tests/test_app.py"}),
+            ]
+            for tool, args in blocked:
+                r = self._guard(root, tool, **args)
+                self.assertEqual(r.returncode, 2, (tool, args, r.stderr))
+            # Claude Agent SDK PreSkillShellCommand / top-level "command" payload shape
+            skill_payload = json.dumps({"hook_event_name": "PreSkillShellCommand", "command": "rm -rf .claude/hooks", "cwd": str(root)})
+            r = run([GUARD], root, stdin=skill_payload, env={"CLAUDE_PROJECT_DIR": str(root), "AGENT_PACK_UNLOCK": ""})
+            self.assertEqual(r.returncode, 2, r.stderr)
+            allowed = [
+                ("Bash", {"command": "uv run pytest"}),
+                ("Bash", {"command": "PYTHONPATH=. python3 -m unittest discover -s tests"}),
+                ("Bash", {"command": "timeout 30 python3 -m unittest discover -s tests"}),
+            ]
+            for tool, args in allowed:
+                r = self._guard(root, tool, **args)
+                self.assertEqual(r.returncode, 0, (tool, args, r.stderr))
+
     def test_installer_adds_the_guard_and_the_sandbox_network_list_on_request(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

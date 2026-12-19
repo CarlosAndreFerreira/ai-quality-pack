@@ -1004,6 +1004,40 @@ def build_verify_prompt(req: str, hypotheses: List[dict], stage1_stdout: str) ->
     )
 
 
+def build_retrace_backward_prompt(diff_text: str, context_text: str = "") -> str:
+    """RETRACE Stage 1: reconstruct what the diff solves without seeing <requirement>."""
+    ctx_block = f"<context>\n{context_text.rstrip()}\n</context>\n\n" if context_text.strip() else ""
+    return (
+        "You are an independent code reviewer doing blind backward reconstruction.\n"
+        "You are NOT given the original requirement. Do NOT run commands, edit files, or use tools.\n"
+        "Read only the base context (if given) and diff below, and reconstruct in 3 to 6 concise bullet points:\n"
+        "1. What bug or requirement the diff attempts to fix.\n"
+        "2. The exact behaviour changes and boundary/edge cases handled.\n"
+        "3. Any assumptions, omissions, or potential breaking changes for callers.\n\n"
+        f"{ctx_block}"
+        f"<diff>\n{diff_text.rstrip()}\n</diff>\n"
+    )
+
+
+def build_retrace_reconcile_prompt(req: str, backward_text: str, diff_text: str, context_text: str = "") -> str:
+    """RETRACE Stage 2: compare <requirement> against the blind reconstruction and diff."""
+    ctx_block = f"<context>\n{context_text.rstrip()}\n</context>\n\n" if context_text.strip() else ""
+    recon = backward_text.strip()[-4000:]
+    return (
+        "You are an independent code reviewer reconciling a requirement with a blind reconstruction of a diff.\n"
+        "Do NOT run commands, edit files, or use tools.\n"
+        "Compare <requirement> against <reconstructed_change> and <diff>. Look for mismatches: missing requirements, "
+        "wrong edge cases, unrequested behaviour changes, or broken existing behaviour.\n"
+        "For any suspected defect, quote the exact sentence of the requirement it violates.\n\n"
+        f"<requirement>\n{req}\n</requirement>\n\n"
+        f"<reconstructed_change>\n{recon}\n</reconstructed_change>\n\n"
+        f"{ctx_block}"
+        f"<diff>\n{diff_text.rstrip()}\n</diff>\n\n"
+        "State concise findings (if any) and end with one final line, nothing after it:\n"
+        "VERDICT: PASS | VERDICT: FAIL | VERDICT: UNKNOWN\n"
+    )
+
+
 def merge_usage(u1: dict, u2: dict) -> dict:
     out: dict = {}
     if "cost_usd" in u1 or "cost_usd" in u2:
@@ -1098,9 +1132,14 @@ def cmd_judge(a) -> None:
                 if s_cmd.returncode != 0:
                     die(f"case {c['id']}: setup failed: {(s_cmd.stderr or s_cmd.stdout).strip()[-300:]}")
             req = extract_requirement(c["prompt"])
+            diff_text = ""
             if a.mode in ("plain", "two-stage"):
                 ctx = collect_base_context(wt, req)
                 p1_text = build_plain_prompt(req, clean_diff_for_review(wt), two_stage=(a.mode == "two-stage"), context_text=ctx)
+            elif a.mode == "retrace":
+                diff_text = clean_diff_for_review(wt)
+                ctx1 = collect_base_context(wt, diff_text)
+                p1_text = build_retrace_backward_prompt(diff_text, context_text=ctx1)
             else:
                 p1_text = c["prompt"]
             pfile = wt / ".skill-eval-prompt.txt"
@@ -1149,6 +1188,27 @@ def cmd_judge(a) -> None:
                     verdict = "PASS" if decision == "APPROVE" else "UNKNOWN"
                     found = [verdict] if verdict == "PASS" else []
                     extra["stage"] = 1
+            elif a.mode == "retrace":
+                backward_text = _extract_result_text(stdout)
+                ctx2 = collect_base_context(wt, req)
+                p2_text = build_retrace_reconcile_prompt(req, backward_text, diff_text, context_text=ctx2)
+                p2_file = wt / ".skill-eval-verify-prompt.txt"
+                p2_file.write_text(p2_text, encoding="utf-8")
+                cmd2 = verify_t.format(prompt=q(p2_text), prompt_file=q(str(p2_file)), workdir=q(str(wt)))
+                try:
+                    r2 = sh(cmd2, wt, a.timeout)
+                    rc2, out2, err2 = r2.returncode, r2.stdout or "", r2.stderr or ""
+                except subprocess.TimeoutExpired as e:
+                    rc2, out2, err2 = "timeout", _text(e.stdout), _text(e.stderr)
+                log2 = logdir / f"{slug}-{rep + 1}-stage2.txt"
+                try:
+                    log2.write_text(f"$ {cmd2}\nexit: {rc2}\n--- stdout ---\n{out2[-LOG_LIMIT:]}\n--- stderr ---\n{err2[-LOG_LIMIT:]}\n", encoding="utf-8")
+                except OSError:
+                    pass
+                found = VERDICT_RE.findall(_extract_result_text(out2))
+                verdict = found[-1].upper() if found else "UNKNOWN"
+                usage = merge_usage(usage, parse_usage(out2))
+                extra = {"stage": 2, "retrace_backward_chars": len(backward_text)}
             else:
                 found = VERDICT_RE.findall(_extract_result_text(stdout))
                 verdict = found[-1].upper() if found else "UNKNOWN"  # no verdict line: the judge did not decide
@@ -1183,9 +1243,10 @@ def cmd_judge(a) -> None:
         "repeats": a.repeats, "rule": a.rule, "summary": s, "rows": rows,
     }
     s2_counts: Optional[dict] = None
+    if a.mode in ("two-stage", "retrace"):
+        report["verify_cmd"] = verify_t
     if a.mode == "two-stage":
         s2_counts = {k: sum(1 for r in rows if r.get("stage2_status") == k.upper()) for k in ("confirmed", "refuted", "unconfirmed")}
-        report["verify_cmd"] = verify_t
         report["stage2_policy"] = a.stage2_policy
         report["stage2_counts"] = s2_counts
     agg, ag_rate, kap = None, None, None
@@ -1291,9 +1352,9 @@ def main() -> None:
     j = sub.add_parser("judge", help="measure an evaluator on cases with a known answer (how often it approves wrong work)")
     j.add_argument("--cases", required=True, help="JSON lines: id, label (correct|wrong), prompt, optional setup")
     j.add_argument("--judge-cmd", help="headless judge template, e.g. \"claude -p {prompt}\"; must print VERDICT: PASS|FAIL|UNKNOWN")
-    j.add_argument("--mode", choices=["evaluator", "plain", "two-stage"], default="evaluator",
-                   help="judge protocol: evaluator (default), plain (issue + diff only), or two-stage (plain triage then targeted verify)")
-    j.add_argument("--verify-cmd", help="Stage 2 command template for --mode two-stage (default: --judge-cmd)")
+    j.add_argument("--mode", choices=["evaluator", "plain", "two-stage", "retrace"], default="evaluator",
+                   help="judge protocol: evaluator (default), plain (issue + diff only), two-stage (plain triage then targeted verify), or retrace (blind diff reconstruction then reconcile)")
+    j.add_argument("--verify-cmd", help="Stage 2 command template for --mode two-stage or --mode retrace (default: --judge-cmd)")
     j.add_argument("--stage2-policy", choices=["keep-suspect", "allow-refute"], default="keep-suspect",
                    help="how Stage 2 affects a Stage 1 SUSPECT verdict: keep-suspect (default: attach proof only, never flip SUSPECT to PASS) or allow-refute (flip to PASS only on explicit STAGE2: REFUTED)")
     j.add_argument("--workers", type=int, default=1, help="parallel judge workers (default 1)")

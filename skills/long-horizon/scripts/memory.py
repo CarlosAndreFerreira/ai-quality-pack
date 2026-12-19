@@ -3353,6 +3353,49 @@ def pr_needs_a_clean_tree() -> None:
               "(`__pycache__`, `.pyc`). Put them in .gitignore")
 
 
+def pr_evidence(a: argparse.Namespace, base: str) -> Tuple[str, List[str], str]:
+    """Return (evidence_text, unverified_gaps, review_risk) from --evidence-file or a fresh gate run."""
+    if a.evidence_file:
+        # A pipeline ran the gate in another job, without write access, and gives its evidence here. This job then
+        # runs no code of the change. The caller answers for the gate result: use it only after a green gate.
+        text = Path(a.evidence_file).read_text(encoding="utf-8", errors="replace").strip()
+        if "## Verification evidence" not in text:
+            die(f"{a.evidence_file} is not an evidence block of `memory.py evidence`")
+        m = re.search(r"Review risk: (HIGH|MEDIUM|LOW)", text)
+        risk = m.group(1) if m else "UNKNOWN"
+        tail = text.split("### Not verified", 1)[1] if "### Not verified" in text else ""
+        gaps = [l for l in tail.splitlines() if l.startswith("- ") and not l.startswith("- nothing")]
+        return text, gaps, risk
+    if not GATE.exists():
+        die(f"no {GATE}: a pull request needs a gate that passed. Create it with {{\"commands\": [...]}}")
+    g = subprocess.run([sys.executable, str(Path(__file__).resolve()), "gate", "--ref", base], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if g.returncode != 0:
+        print((g.stdout + g.stderr).strip())
+        log_event("pr", result="refused-red-gate")
+        print("pr: the gate is red. No pull request was opened.")
+        sys.exit(1)
+    text, gaps, _warnings, risk = evidence_report(base, a.cost_usd)
+    return text, gaps, risk
+
+
+def pr_check_duplicate(branch: str, issue: str) -> None:
+    """Exit with code 3 when an open pull request already covers the branch or issue."""
+    try:
+        open_prs = json.loads(gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,headRefName,body,url") or "[]")
+    except ValueError:
+        open_prs = []
+    closes = re.compile(rf"(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#{re.escape(issue)}\b", re.I) if issue else None
+    dup = [p for p in open_prs if p.get("headRefName") == branch
+           or (closes and (closes.search(p.get("body") or "") or re.search(rf"#{re.escape(issue)}\b", p.get("title") or "")))]
+    if dup:
+        for p in dup[:5]:
+            print(f"pr: an open pull request covers this already: #{p.get('number')} {clean(p.get('title') or '', 80)} {p.get('url') or ''}")
+        log_event("pr", result="refused-duplicate")
+        print("pr: no pull request was opened. Add your commits to the open one, or close it first.")
+        sys.exit(3)
+
+
 def cmd_pr(a: argparse.Namespace) -> None:
     """Open a draft pull request with the evidence block, only after a green gate. It never merges.
 
@@ -3367,42 +3410,10 @@ def cmd_pr(a: argparse.Namespace) -> None:
     pr_needs_a_clean_tree()
     if not git("log", "--oneline", f"{base}..HEAD").strip():
         die(f"`{branch}` has no commit that `{base}` does not have")
-    if a.evidence_file:
-        # A pipeline ran the gate in another job, without write access, and gives its evidence here. This job then
-        # runs no code of the change. The caller answers for the gate result: use it only after a green gate.
-        text = Path(a.evidence_file).read_text(encoding="utf-8", errors="replace").strip()
-        if "## Verification evidence" not in text:
-            die(f"{a.evidence_file} is not an evidence block of `memory.py evidence`")
-        m = re.search(r"Review risk: (HIGH|MEDIUM|LOW)", text)
-        risk = m.group(1) if m else "UNKNOWN"
-        tail = text.split("### Not verified", 1)[1] if "### Not verified" in text else ""
-        gaps = [l for l in tail.splitlines() if l.startswith("- ") and not l.startswith("- nothing")]
-    else:
-        if not GATE.exists():
-            die(f"no {GATE}: a pull request needs a gate that passed. Create it with {{\"commands\": [...]}}")
-        g = subprocess.run([sys.executable, str(Path(__file__).resolve()), "gate", "--ref", base], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
-        if g.returncode != 0:
-            print((g.stdout + g.stderr).strip())
-            log_event("pr", result="refused-red-gate")
-            print("pr: the gate is red. No pull request was opened.")
-            sys.exit(1)
-        text, gaps, warnings, risk = evidence_report(base, a.cost_usd)
+    text, gaps, risk = pr_evidence(a, base)
     issue = str(a.issue) if a.issue else ""
     if not a.dry_run or os.environ.get("AGENT_GH"):
-        try:
-            open_prs = json.loads(gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,headRefName,body,url") or "[]")
-        except ValueError:
-            open_prs = []
-        closes = re.compile(rf"(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#{re.escape(issue)}\b", re.I) if issue else None
-        dup = [p for p in open_prs if p.get("headRefName") == branch
-               or (closes and (closes.search(p.get("body") or "") or re.search(rf"#{re.escape(issue)}\b", p.get("title") or "")))]
-        if dup:
-            for p in dup[:5]:
-                print(f"pr: an open pull request covers this already: #{p.get('number')} {clean(p.get('title') or '', 80)} {p.get('url') or ''}")
-            log_event("pr", result="refused-duplicate")
-            print("pr: no pull request was opened. Add your commits to the open one, or close it first.")
-            sys.exit(3)
+        pr_check_duplicate(branch, issue)
     body = text + "\n\n" + (f"Closes #{issue}\n\n" if issue else "") + \
         "Opened as a draft by an agent run. A person reviews it and merges it; the agent does not merge.\n" + \
         (f"Provenance: {load_config()['provenance_trailer']}\n" if load_config().get("provenance_trailer") else "")
@@ -3501,26 +3512,23 @@ def gh_time(s: Optional[str]) -> Optional[dt.datetime]:
         return None
 
 
-def factory_github(a: argparse.Namespace):
-    """The pull requests on branches with the agent prefix, from GitHub. None when the GitHub CLI does not answer."""
+def factory_reverted_numbers(raw: List[dict], merged: List[dict]) -> set:
+    """Return PR numbers from `merged` referenced by a later PR whose title starts with 'revert'."""
+    numbers = {p["number"] for p in merged}
+    return {n for p in raw if re.match(r"\s*revert\b", p.get("title") or "", re.I)
+            for n in numbers if re.search(rf"#{n}\b", (p.get("title") or "") + " " + (p.get("body") or ""))}
+
+
+def factory_pr_metrics(raw: List[dict], mine: List[dict]) -> dict:
+    """Compute merge rate, timing, cost, review risk and revert counts for filtered agent PRs."""
     from collections import Counter
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=a.days)
-    try:
-        raw = json.loads(gh("pr", "list", "--state", "all", "--limit", "1000", "--json",
-                            "number,title,headRefName,state,isDraft,createdAt,mergedAt,closedAt,body") or "[]")
-    except (SystemExit, ValueError):
-        return None
-    mine = [p for p in raw if str(p.get("headRefName", "")).startswith(a.branch_prefix)
-            and (gh_time(p.get("createdAt")) or since) >= since]
     merged = [p for p in mine if p.get("state") == "MERGED"]
     closed = [p for p in mine if p.get("state") == "CLOSED"]
     hours = sorted((gh_time(p["mergedAt"]) - gh_time(p["createdAt"])).total_seconds() / 3600
-                   for p in merged if gh_time(p.get("mergedAt")) and gh_time(p.get("createdAt")))
+                   for p in merged if gh_time(p.get("mergedAt")) and gh_time(p["createdAt"]))
     costs = {p["number"]: float(m.group(1)) for p in mine for m in [re.search(r"Cost: \$([0-9]+(?:\.[0-9]+)?)", p.get("body") or "")] if m}
     risks = Counter(m.group(1) for p in mine for m in [re.search(r"Review risk: (HIGH|MEDIUM|LOW)", p.get("body") or "")] if m)
-    numbers = {p["number"] for p in merged}
-    reverted = {n for p in raw if re.match(r"\s*revert\b", p.get("title") or "", re.I)
-                for n in numbers if re.search(rf"#{n}\b", (p.get("title") or "") + " " + (p.get("body") or ""))}
+    reverted = factory_reverted_numbers(raw, merged)
     decided = len(merged) + len(closed)
     return {
         "pull_requests": len(mine), "merged": len(merged), "closed_without_merge": len(closed),
@@ -3532,6 +3540,19 @@ def factory_github(a: argparse.Namespace):
         "review_risk": dict(risks), "reverted": len(reverted),
         "revert_rate": round(len(reverted) / len(merged), 2) if merged else None,
     }
+
+
+def factory_github(a: argparse.Namespace):
+    """The pull requests on branches with the agent prefix, from GitHub. None when the GitHub CLI does not answer."""
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=a.days)
+    try:
+        raw = json.loads(gh("pr", "list", "--state", "all", "--limit", "1000", "--json",
+                            "number,title,headRefName,state,isDraft,createdAt,mergedAt,closedAt,body") or "[]")
+    except (SystemExit, ValueError):
+        return None
+    mine = [p for p in raw if str(p.get("headRefName", "")).startswith(a.branch_prefix)
+            and (gh_time(p.get("createdAt")) or since) >= since]
+    return factory_pr_metrics(raw, mine)
 
 
 def factory_local(days: int) -> dict:

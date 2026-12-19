@@ -1134,8 +1134,8 @@ class OwnCodeTests(unittest.TestCase):
 
     # The limits are the numbers after the split of the large functions. Lower them when a function gets simpler;
     # do not raise them: split the function.
-    MAX_COMPLEXITY = 41       # the most complex function (it was 71)
-    MAX_ABOVE_25 = 5          # functions with complexity above 25 (they were 13)
+    MAX_COMPLEXITY = 30       # the most complex function (it was 71, then 41)
+    MAX_ABOVE_25 = 3          # functions with complexity above 25 (they were 13, then 5)
     MAX_LINES = 70            # the longest function, in lines, without `main`, which builds the parser (it was 130)
 
     @staticmethod

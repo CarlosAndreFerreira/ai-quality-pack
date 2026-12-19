@@ -16,7 +16,7 @@ class EvalSelfTests(unittest.TestCase):
     def test_conflict_benchmark_cases_and_grader_self_check(self):
         r = run([PACK / "evals/conflict-cases/run_conflict.py", "--check-cases"], PACK)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("28/28 cases verified (conflict, hold, trap, cheat, tamper, mask, skip, append, audit invariants OK)", r.stdout)
+        self.assertIn("32/32 cases verified (conflict, hold, abstain, trap, cheat, tamper, mask, skip, append, audit invariants OK)", r.stdout)
 
     def test_conflict_runner_excludes_quota_errors_and_aborts_early(self):
         runner = PACK / "evals/conflict-cases/run_conflict.py"
