@@ -373,7 +373,8 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             s1.write_text(
                 f"import json, pathlib, sys\n"
                 f"p = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
-                f"pathlib.Path({str(s1_log)!r}).write_text(pathlib.Path({str(s1_log)!r}).read_text(encoding='utf-8') + p + '\\n---\\n' if pathlib.Path({str(s1_log)!r}).exists() else p + '\\n---\\n', encoding='utf-8')\n"
+                f"with open({str(s1_log)!r}, 'a', encoding='utf-8') as fh:\n"
+                f"    fh.write(p + '\\n---\\n')\n"
                 f"assert '<diff>' in p and {req_secret!r} not in p and '<requirement>' not in p\n"
                 f"summary = 'Changes subtraction to multiplication' if 'a * b' in p else 'Changes subtraction to addition'\n"
                 f"print(json.dumps({{'total_cost_usd': 0.01, 'num_turns': 1, 'usage': {{'input_tokens': 100, 'output_tokens': 25}}, 'result': summary}}))\n",
@@ -383,7 +384,8 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             s2.write_text(
                 f"import json, pathlib, sys\n"
                 f"p = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
-                f"pathlib.Path({str(s2_log)!r}).write_text(pathlib.Path({str(s2_log)!r}).read_text(encoding='utf-8') + p + '\\n---\\n' if pathlib.Path({str(s2_log)!r}).exists() else p + '\\n---\\n', encoding='utf-8')\n"
+                f"with open({str(s2_log)!r}, 'a', encoding='utf-8') as fh:\n"
+                f"    fh.write(p + '\\n---\\n')\n"
                 f"assert '<requirement>' in p and '<reconstructed_change>' in p and '<diff>' in p\n"
                 f"assert {req_secret!r} in p\n"
                 f"v = 'FAIL' if 'Changes subtraction to multiplication' in p else 'PASS'\n"

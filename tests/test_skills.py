@@ -554,6 +554,35 @@ class EvolutionTests(unittest.TestCase):
             self.assertIn("does not apply on HEAD", r.stderr)
             self.assertEqual(m("repro", "--test", test, "--test-patch", str(Path(t) / "no-such.patch")).returncode, 2)
 
+    def test_repro_and_counterexample_reject_environment_errors_unless_expected(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._repo(t)
+            m = lambda *a: run([MEM, *a], root, stdin="", env={"PYTHONDONTWRITEBYTECODE": "1"})
+            # Case 1: missing untracked dependency on base -> base-env-error unless --expect overrides
+            (root / "test_dep.py").write_text(
+                "import os\nif not os.path.exists('fix.flag'):\n    import untracked_dep\n",
+                encoding="utf-8",
+            )
+            (root / "fix.flag").write_text("1", encoding="utf-8")
+            r = m("repro", "--test", f'"{self.py}" test_dep.py', "--test-file", "test_dep.py", "--json")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertEqual(json.loads(r.stdout)["result"], "base-env-error")
+            self.assertFalse((root / ".agent-memory/.repro").exists())
+            r_exp = m("repro", "--test", f'"{self.py}" test_dep.py', "--test-file", "test_dep.py", "--expect", "untracked_dep")
+            self.assertEqual(r_exp.returncode, 0, r_exp.stdout + r_exp.stderr)
+            self.assertIn("repro VERIFIED", r_exp.stdout)
+            # Case 2: newly added module in the change is not treated as a missing dependency
+            (root / "new_mod.py").write_text("def ok():\n    return True\n", encoding="utf-8")
+            (root / "test_new.py").write_text("import new_mod\nassert new_mod.ok()\n", encoding="utf-8")
+            r_new = m("repro", "--test", f'"{self.py}" test_new.py', "--test-file", "test_new.py")
+            self.assertEqual(r_new.returncode, 0, r_new.stdout + r_new.stderr)
+            self.assertIn("repro VERIFIED", r_new.stdout)
+            # Case 3: nonexistent command in counterexample -> env-error
+            r_cx = m("counterexample", "--test", "aqp_nonexistent_binary_xyz_999", "--json")
+            self.assertEqual(r_cx.returncode, 1, r_cx.stdout + r_cx.stderr)
+            self.assertEqual(json.loads(r_cx.stdout)["result"], "env-error")
+            self.assertEqual(m("counterexample", "--check").returncode, 1)
+
     def test_repro_gives_the_base_its_own_variables_and_names_a_shared_build_cache(self):
         with tempfile.TemporaryDirectory() as t:
             root = self._repo(t)

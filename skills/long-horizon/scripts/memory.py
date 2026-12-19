@@ -2588,6 +2588,75 @@ def counterexample_fresh() -> Optional[dict]:
         return None
 
 
+ENV_SHELL_NOT_FOUND_RE = re.compile(
+    r"command not found|is not recognized as an internal or external command"
+    r"|No such file or directory.*?(?:pytest|python|node|npm|cargo|go)\b",
+    re.I,
+)
+ENV_PY_RUNNER_RE = re.compile(r"No module named ['\"]?(?:pytest|unittest|nose|pip|uv|poetry)\b")
+ENV_SYNTAX_RE = re.compile(r"(?:^|\n)(?:SyntaxError|IndentationError|TabError):")
+ENV_MOD_NOT_FOUND_RE = re.compile(r"ModuleNotFoundError:\s*No module named ['\"]([^'\"]+)['\"]")
+ENV_NODE_MOD_RE = re.compile(r"Cannot find module ['\"]([^'\"./][^'\"]*)['\"]")
+PYTEST_ENV_CODES = {
+    3: "pytest hit an internal error (exit code 3)",
+    4: "pytest command-line usage error (exit code 4)",
+    5: "pytest collected no tests (exit code 5)",
+}
+
+
+def _module_in_changed(mod: str, changed_files: Optional[List[str]]) -> bool:
+    """True when `mod` matches a module or package path touched by the change (a new module is not a missing dep)."""
+    if not changed_files:
+        return False
+    parts = {mod.split(".")[0], mod.split(".")[-1]}
+    for path in changed_files:
+        segs = [s[:-3] if s.endswith(".py") else s for s in path.replace("\\", "/").split("/")]
+        if parts & set(segs):
+            return True
+    return False
+
+
+def check_env_error(test: str, rc: int, out: str, changed_files: Optional[List[str]] = None) -> str:
+    """Return a reason when a failing check looks like a missing runner, dependency, syntax or CLI usage error."""
+    if rc in (126, 127) or ENV_SHELL_NOT_FOUND_RE.search(out):
+        return "the test command could not run (command not found or not executable)"
+    if re.search(r"\bpytest\b", test) and rc in PYTEST_ENV_CODES:
+        return PYTEST_ENV_CODES[rc]
+    if ENV_PY_RUNNER_RE.search(out):
+        return "missing Python test runner in the run environment"
+    if ENV_SYNTAX_RE.search(out):
+        return "syntax error when loading the test"
+    m = ENV_MOD_NOT_FOUND_RE.search(out)
+    if m and not _module_in_changed(m.group(1), changed_files):
+        return f"missing Python dependency `{m.group(1)}` (not added by this change)"
+    m = ENV_NODE_MOD_RE.search(out)
+    if m and not _module_in_changed(m.group(1), changed_files):
+        return f"missing Node package `{m.group(1)}` (node_modules is not tracked)"
+    return ""
+
+
+def _counterexample_on_base(a: argparse.Namespace, sha: str, rel: Path) -> tuple:
+    before, before_out = run_check_on_base(a.test, a.test_file, sha, rel, a.timeout, a.base)
+    if before == 0:
+        return "regression", ("the command passes on the base and fails on the current code: the change changed this "
+                              "behaviour. It is a defect only if the request does not want this change; a person decides"), before, before_out
+    if before is None:
+        return "base-unknown", f"the command fails on the current code; it did not finish on the base ({a.timeout}s)", before, before_out
+    seen = base_seen(a.test, a.test_file, sha, rel, a.timeout, a.base)
+    if seen is False:
+        return "base-not-seen", ("the command fails on the current code. The run on the base did not load the source files "
+                                 "that the change touched: the check imports the code from another place (an absolute path, "
+                                 "an installed package), so it says nothing about the base. Import the code relative to the "
+                                 "current directory, and run the command again"), before, before_out
+    if seen:
+        return "not-fixed", ("the command fails on the current code and on the base, and the check loads the code of the base: "
+                             "the change does not fix it. Check that the two failures are the requirement, not a wrong test"), before, before_out
+    return "not-fixed", ("the command fails on the current code and on the base: the change does not fix it. "
+                         "Check that the two failures are the requirement, not a missing dependency or a wrong test. "
+                         "If the check imports the code from an absolute path or from an installed package, "
+                         "the run on the base used the current code: this result then says nothing about the base"), before, before_out
+
+
 def cmd_counterexample(a: argparse.Namespace) -> None:
     """A defect is shown by a command that fails on the current code. The base says which type of defect it is.
 
@@ -2611,35 +2680,19 @@ def cmd_counterexample(a: argparse.Namespace) -> None:
     set_base_options(a)
     after, after_out = run_check(a.test, Path("."), a.timeout)
     before = before_out = None
+    env_err = "" if (a.expect or after in (0, None)) else check_env_error(a.test, after, after_out)
     if after == 0:
         result, kind, why = "not-shown", "", "the command passes on the current code: it shows no defect"
     elif after is None:
         result, kind, why = "timeout", "", f"the command did not finish on the current code ({a.timeout}s)"
     elif a.expect and a.expect not in after_out:
         result, kind, why = "wrong-failure", "", f"the command fails on the current code, but its output does not contain {a.expect!r}"
+    elif env_err:
+        result, kind, why = "env-error", "", (f"the command failed due to an environment or usage error: {env_err}. "
+                                              "Fix --test, or pass --expect \"<text>\" if this failure is genuinely the defect")
     else:
-        before, before_out = run_check_on_base(a.test, a.test_file, sha, rel, a.timeout, a.base)
         result = "shown"
-        if before == 0:
-            kind, why = "regression", ("the command passes on the base and fails on the current code: the change changed this "
-                                       "behaviour. It is a defect only if the request does not want this change; a person decides")
-        elif before is None:
-            kind, why = "base-unknown", f"the command fails on the current code; it did not finish on the base ({a.timeout}s)"
-        else:
-            seen = base_seen(a.test, a.test_file, sha, rel, a.timeout, a.base)
-            if seen is False:
-                kind, why = "base-not-seen", ("the command fails on the current code. The run on the base did not load the source files "
-                                              "that the change touched: the check imports the code from another place (an absolute path, "
-                                              "an installed package), so it says nothing about the base. Import the code relative to the "
-                                              "current directory, and run the command again")
-            elif seen:
-                kind, why = "not-fixed", ("the command fails on the current code and on the base, and the check loads the code of the base: "
-                                          "the change does not fix it. Check that the two failures are the requirement, not a wrong test")
-            else:
-                kind, why = "not-fixed", ("the command fails on the current code and on the base: the change does not fix it. "
-                                          "Check that the two failures are the requirement, not a missing dependency or a wrong test. "
-                                          "If the check imports the code from an absolute path or from an installed package, "
-                                          "the run on the base used the current code: this result then says nothing about the base")
+        kind, why, before, before_out = _counterexample_on_base(a, sha, rel)
     with contextlib.suppress(OSError):
         if result == "shown":
             COUNTER.write_text(json.dumps({"hash": workspace_hash(), "test": replay_cmd(a.test), "base": sha, "kind": kind,
@@ -3115,7 +3168,13 @@ def repro_result(a: argparse.Namespace, sha: str, rel: Path, before, before_out:
                     "current code can have used the files that the base compiled. Give the base its own directory, "
                     "for example --base-env CARGO_TARGET_DIR=<directory>, or make the command compile again")
     else:
-        result, why = "verified", "the test fails on the base and passes on the current code"
+        env_err = "" if a.expect else check_env_error(a.test, before, before_out, changed_repo_files(sha))
+        if env_err:
+            result = "base-env-error"
+            why = (f"the failure on the base looks like an environment or collection error: {env_err}. "
+                   "Fix --test / --base-env so the base runs the test, or pass --expect \"<text>\" if this failure is genuinely the defect")
+        else:
+            result, why = "verified", "the test fails on the base and passes on the current code"
     return result, why
 
 
@@ -4119,7 +4178,12 @@ def digest_features(limit: int) -> List[str]:
     todo = [f for f in fs if not f.get("passes")]
     out = ["", f"## Features: {len(fs) - len(todo)}/{len(fs)} passing"]
     out += [f"- [ ] {f['id']}: {f['description']}" for f in todo[:limit]]
-    return out + ([f"- … {len(todo) - limit} more failing"] if len(todo) > limit else [])
+    if len(todo) > limit:
+        out.append(f"- … {len(todo) - limit} more failing")
+    if (any(not f.get("recorded_tests") for f in todo) and load_config().get("verdict_evidence", True)
+            and not later_tests_accepted() and not evaluator_mode()):
+        out.append("- note: record failing test(s) before editing (`feature add --test-file`) so `repro` counts as written before the change")
+    return out
 
 
 def digest_playbook(limit: int, threshold: int) -> List[str]:

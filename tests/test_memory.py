@@ -106,6 +106,19 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("archived 5", self.m("compact", "--keep", "20").stdout)
         self.assertTrue((self.d / ".agent-memory" / "progress-archive.md").exists())
 
+    def test_start_reminds_to_record_test_file_for_open_features_without_tests(self):
+        note = "record failing test(s) before editing"
+        self.assertEqual(self.m("feature", "add", "--id", "F-1", "--desc", "x", "--criterion", "c1").returncode, 0)
+        self.assertIn(note, self.m("start").stdout)
+        cfg = self.d / ".agent-memory" / "config.json"
+        cfg.write_text(json.dumps({"verdict_evidence": False}), encoding="utf-8")
+        self.assertNotIn(note, self.m("start").stdout)
+        cfg.unlink()
+        (self.d / "test_f2.py").write_text("assert True\n", encoding="utf-8")
+        self.assertEqual(self.m("feature", "pass", "--id", "F-1", "--evidence", "checked", "--verified-by", "human").returncode, 0)
+        self.assertEqual(self.m("feature", "add", "--id", "F-2", "--desc", "y", "--criterion", "c2", "--test-file", "test_f2.py").returncode, 0)
+        self.assertNotIn(note, self.m("start").stdout)
+
 
 class ObservabilityTests(unittest.TestCase):
     """The run log (.agent-memory/events.jsonl), `memory.py stats`, the Stop hook's releases, skill-eval transcripts."""

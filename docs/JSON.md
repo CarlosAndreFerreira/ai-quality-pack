@@ -19,8 +19,8 @@
 Values of `result`:
 
 - `gate`: `pass`, `fail`, `skipped` (no change since the last pass).
-- `repro`: `verified`, `not-reproduced`, `still-failing`, `wrong-failure`, `base-timeout`.
-- `counterexample`: `shown` (with `record.kind`: `regression`, `not-fixed`, `base-not-seen`, `base-unknown`), `not-shown`, `wrong-failure`, `timeout`.
+- `repro`: `verified`, `not-reproduced`, `still-failing`, `wrong-failure`, `base-timeout`, `base-env-error`.
+- `counterexample`: `shown` (with `record.kind`: `regression`, `not-fixed`, `base-not-seen`, `base-unknown`), `not-shown`, `wrong-failure`, `timeout`, `env-error`.
 - Each command: `no-record` when the command stopped before it wrote a record (a usage error, exit code 2), and `ok` for `--check` with exit code 0.
 
 Only `repro` with `verified` shows a fix. `counterexample` with `shown` and `record.kind` `regression` shows that the change changed a behaviour that passed on the base; it is a defect only if the request does not want the change, and a person decides.
