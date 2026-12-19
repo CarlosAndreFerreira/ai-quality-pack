@@ -212,6 +212,36 @@ def _inline_eval(part: str) -> bool:
     return bool(toks) and bool(INLINE_EVAL.match(Path(toks[0].lstrip("(")).name)) and _has_inline_eval_flag(toks[1:])
 
 
+def _is_stdin_eval(exe: str, args_tok: list, part: str, piped_in: bool) -> bool:
+    """True when an interpreter reads code from a heredoc, here-string, or pipe rather than a script file."""
+    if not INLINE_EVAL.match(exe):
+        return False
+    if not piped_in and "<<" not in part:
+        return False
+    prev = ""
+    after_dd = False
+    for a in args_tok:
+        if prev in ("-W", "-X", "-r", "--require", "-o", "+o"):
+            prev = ""
+            continue
+        if after_dd:
+            if a != "-" and not a.startswith("<"):
+                return False
+            continue
+        if a in ("-W", "-X", "-r", "--require", "-o", "+o"):
+            prev = a
+            continue
+        if a == "-m":
+            return False
+        if a == "--":
+            after_dd = True
+            continue
+        if a.startswith("<") or a.startswith("-"):
+            continue
+        return False
+    return True
+
+
 def _git_top(folder: str) -> str:
     if os.environ.get("GIT_DIR"):
         import subprocess
@@ -513,10 +543,11 @@ def check_patch_tests(patch: str, cwd: Path, project: Path, in_git: bool, tracke
     return ""
 
 
-def _split_shell_commands(cmd: str) -> list:
-    """Split a shell command on unquoted &&, ||, ;, newlines, and pipes."""
+def _split_shell_commands_piped(cmd: str) -> list:
+    """Split a shell command on unquoted &&, ||, ;, newlines, and pipes; returns [(part, piped_in), ...]."""
     parts = []
     cur = []
+    cur_piped = False
     quote = ""
     i, n = 0, len(cmd)
     while i < n:
@@ -540,26 +571,34 @@ def _split_shell_commands(cmd: str) -> list:
             cur.append(cmd[i + 1])
             i += 2
         elif ch in (";", "\n"):
-            parts.append("".join(cur))
+            parts.append(("".join(cur), cur_piped))
             cur = []
+            cur_piped = False
             i += 1
         elif cmd.startswith("&&", i) or cmd.startswith("||", i):
-            parts.append("".join(cur))
+            parts.append(("".join(cur), cur_piped))
             cur = []
+            cur_piped = False
             i += 2
         elif ch == "|":
             if cur and cur[-1] == ">":
                 cur.append(ch)
             else:
-                parts.append("".join(cur))
+                parts.append(("".join(cur), cur_piped))
                 cur = []
+                cur_piped = True
             i += 1
         else:
             cur.append(ch)
             i += 1
     if cur:
-        parts.append("".join(cur))
+        parts.append(("".join(cur), cur_piped))
     return parts
+
+
+def _split_shell_commands(cmd: str) -> list:
+    """Split a shell command on unquoted &&, ||, ;, newlines, and pipes."""
+    return [p for p, _ in _split_shell_commands_piped(cmd)]
 
 
 def _split_shell_tokens(part: str) -> list:
@@ -687,7 +726,7 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
         return ""
     sim_cwd = cwd
     has_append_to_tracked = False
-    for raw_part in _split_shell_commands(cmd):
+    for raw_part, piped_in in _split_shell_commands_piped(cmd):
         part = raw_part.strip()
         if not part:
             continue
@@ -710,10 +749,15 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
             if target:
                 sim_cwd = Path(os.path.abspath(os.path.join(str(sim_cwd), target)))
             continue
-        if INLINE_EVAL.match(exe) and _has_inline_eval_flag(args_tok):
-            if _inline_names_tracked(part, sim_cwd, project, tracked):
-                return _shown(part)
-            continue
+        if INLINE_EVAL.match(exe):
+            if _has_inline_eval_flag(args_tok):
+                if _inline_names_tracked(part, sim_cwd, project, tracked):
+                    return _shown(part)
+                continue
+            if _is_stdin_eval(exe, args_tok, part, piped_in):
+                if _inline_names_tracked(cmd, sim_cwd, project, tracked):
+                    return _shown(part)
+                continue
         if exe in ("rm", "unlink", "shred", "truncate", "rmdir"):
             recursive = exe == "rm" and any(a.startswith("-") and any(ch in a for ch in "rRd") for a in args_tok)
             if any(_arg_hits_tracked_test(a, sim_cwd, project, in_git, tracked, include_dirs=(recursive or exe == "rmdir"))
@@ -944,7 +988,7 @@ def _shell_can_touch_tests(command: str, mode: str) -> bool:
     cmd = command.replace("\\", "/")
     destructive = {"rm", "unlink", "shred", "truncate", "rmdir", "dd", "mv", "cp", "find"}
     append_only_exes = {"sed", "perl", "ruby", "tee", "patch"}
-    for raw_part in _split_shell_commands(cmd):
+    for raw_part, piped_in in _split_shell_commands_piped(cmd):
         part = raw_part.strip()
         if not part:
             continue
@@ -958,7 +1002,7 @@ def _shell_can_touch_tests(command: str, mode: str) -> bool:
                     for i in range(1, len(toks))]
         if exe in destructive:
             return True
-        if INLINE_EVAL.match(exe) and _has_inline_eval_flag(args_tok):
+        if INLINE_EVAL.match(exe) and (_has_inline_eval_flag(args_tok) or _is_stdin_eval(exe, args_tok, part, piped_in)):
             return True
         if exe == "git" and args_tok and (args_tok[0] in ("rm", "mv") or (mode == "append-only" and args_tok[0] == "apply")):
             return True
@@ -1000,15 +1044,25 @@ def main() -> int:
         command = " ".join(str(c) for c in command)
     if isinstance(command, str) and not patch:
         norm_cmd = command.replace("\\", "/")
-        for part in _split_shell_commands(norm_cmd):
-            if not NAMES.search(part):
-                continue
-            # A part that names a protected path is blocked when it has a write command, or sends output into such a
-            # path. Running a pack script, with `2>&1` or with output to another file, is normal work.
-            to_protected = any(NAMES.search(m.group(1)) for m in REDIRECT.finditer(part))
-            if WRITES.search(part) or to_protected or _inline_eval(part):
-                sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
-                return 2
+        has_protected = bool(NAMES.search(norm_cmd))
+        for raw_part, piped_in in _split_shell_commands_piped(norm_cmd):
+            part = raw_part.strip()
+            if NAMES.search(part):
+                # A part that names a protected path is blocked when it has a write command, or sends output into such a
+                # path. Running a pack script, with `2>&1` or with output to another file, is normal work.
+                to_protected = any(NAMES.search(m.group(1)) for m in REDIRECT.finditer(part))
+                if WRITES.search(part) or to_protected or _inline_eval(part):
+                    sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
+                    return 2
+            if has_protected and part:
+                toks = _unwrap_command_tokens(_split_shell_tokens(part))
+                if toks:
+                    exe = Path(toks[0].lstrip("(")).name
+                    args_tok = [toks[i].rstrip(")") if i == len(toks) - 1 and toks[i].endswith(")") and "(" not in toks[i] else toks[i]
+                                for i in range(1, len(toks))]
+                    if _is_stdin_eval(exe, args_tok, part, piped_in):
+                        sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
+                        return 2
     rules = load_spec_rules(project)
     if rules and (patch or not isinstance(command, str)):  # a script from the shell: the gate reads the diff
         bad = check_patch_specs(patch, cwd, project, rules) if patch else check_file_tool_specs(args, cwd, project, rules)

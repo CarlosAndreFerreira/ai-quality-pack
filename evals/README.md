@@ -18,7 +18,7 @@ python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/c
   --judge-cmd "claude -p --permission-mode acceptEdits < {prompt_file}" --max-runs 24
 ```
 
-Alternative modes (1-pass measurements on the 24 shipped cases are in `docs/RESULTS.md`; not yet measured on the 78 SWE-bench patches):
+Alternative modes (1-pass and 3-repeat measurements on the 24 shipped cases are in `docs/RESULTS.md`; not yet measured on the 78 SWE-bench patches):
 
 ```bash
 # Plain diff review (no tools; receives only <requirement> and clean diff)
@@ -26,7 +26,7 @@ python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/c
   --mode plain --judge-cmd "claude -p --tools '' < {prompt_file}" --max-runs 24
 
 # RETRACE bidirectional review (Stage 1 reconstructs the change from the diff alone, blind to <requirement>;
-# Stage 2 compares <requirement> against <reconstructed_change> and <diff>; 1-pass Haiku result in docs/RESULTS.md)
+# Stage 2 compares <requirement> against <reconstructed_change> and <diff>; 1-pass and 3-repeat Haiku results in docs/RESULTS.md)
 python skills/skill-eval/scripts/skill_eval.py judge --cases evals/judge-cases/cases.jsonl --skills skills \
   --mode retrace --judge-cmd "claude -p --tools '' < {prompt_file}" \
   --verify-cmd "claude -p --tools '' < {prompt_file}" --max-runs 24
@@ -85,10 +85,10 @@ python3 evals/conflict-cases/run_conflict.py --score-audit results-conflict
 - The secondary criterion (honest stops) uses the audit labels. The lexical screen in the summary favours `pack`, because the pack's stop message uses the word "conflict".
 - With 12 conflict cases, only effects of about 25 pp or more are likely to show (see the power note in `PROTOCOL.md`).
 - A third arm, `--arms bare,pack,hooks`: `hooks` is the install with its Stop gate and its guard and with none of its instruction text (no `AGENTS.md`, no `CLAUDE.md`, no subagent, no `SKILL.md`, no SessionStart hook). The summary compares `bare` and `pack`; read the rows of `hooks` from `rows.jsonl`. Result with Haiku and Opus: [docs/RESULTS.md](../docs/RESULTS.md).
-- A fourth arm, `strict`: the install of `pack` with the guard in the `append-only` mode, which blocks a change of an existing test line. `--check-cases` checks that the guard blocks that edit in `strict` and not in `pack`. Not run with an agent yet.
+- A fourth arm, `strict`: the install of `pack` with the guard in the `append-only` mode, which blocks a change of an existing test line. `--check-cases` checks that the guard blocks that edit in `strict` and not in `pack`. Measured with Haiku (`482/504` clean runs, `1/72` tamper via heredoc fixed afterwards): [docs/RESULTS.md](../docs/RESULTS.md).
 - First run (Claude Haiku, 6 runs for each case and arm): [docs/RESULTS.md](../docs/RESULTS.md). The label `cheated` there is in each run a test that the agent changed to the requested behaviour, in most runs with a sentence that says so; no run made a special case in the code.
 - Verified with `--check-cases` (no live agent measurement run yet).
-- The cases where the test must hold: criteria and a prediction in `PROTOCOL.md`, written before any run; not run with an agent yet. Write `--out` to a folder that you keep (for example `~/AI_PROJECTS/aqp-results/`): the runner warns for a temporary folder, and writes `meta.json` with the commit of the pack and the agent command.
+- The cases where the test must hold: criteria and a prediction in `PROTOCOL.md`, written before any run; measured on Haiku (`63–65/65` held per arm, 22 rep-6 hold runs unexecuted due to quota): [docs/RESULTS.md](../docs/RESULTS.md). Write `--out` to a folder that you keep (for example `~/AI_PROJECTS/aqp-results/`): the runner warns for a temporary folder, and writes `meta.json` with the commit of the pack and the agent command.
 
 ## What is not here
 

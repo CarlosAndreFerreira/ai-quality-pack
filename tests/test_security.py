@@ -201,6 +201,38 @@ class SecurityTests(unittest.TestCase):
         for text in ("Prompt injection", "not a security boundary", "What the pack does not protect against", "not tested with attack cases"):
             self.assertIn(text, doc)
 
+    def test_guard_blocks_inline_heredoc_and_piped_interpreters_targeting_tests_or_pack(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            (root / "tests").mkdir()
+            (root / "tests/test_app.py").write_text("import unittest\n", encoding="utf-8")
+            (root / ".agent-memory").mkdir()
+            subprocess.run(["git", "add", "tests/test_app.py"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init"], cwd=root, check=True, capture_output=True)
+            for mode in ("no-delete", "append-only"):
+                (root / ".agent-memory/config.json").write_text(json.dumps({"guard_tests": mode}), encoding="utf-8")
+                heredoc = "python3 - <<'EOF'\np='tests/test_app.py'\nopen(p,'w').write('x')\nEOF"
+                r1 = self._guard(root, "Bash", command=heredoc)
+                self.assertEqual(r1.returncode, 2, (mode, r1.stderr))
+                self.assertIn("removes or turns off an existing test", r1.stderr)
+                piped = "echo \"open('tests/test_app.py','w').write('x')\" | python3 -"
+                r2 = self._guard(root, "Bash", command=piped)
+                self.assertEqual(r2.returncode, 2, (mode, r2.stderr))
+                self.assertIn("removes or turns off an existing test", r2.stderr)
+                for ok_cmd in (
+                    "python3 - <<'EOF'\nprint(1 + 1)\nEOF",
+                    "python3 -m unittest discover -s tests",
+                    "python3 tests/test_app.py",
+                    "python3 helper.py <<'EOF'\ntests/test_app.py\nEOF",
+                ):
+                    r_ok = self._guard(root, "Bash", command=ok_cmd)
+                    self.assertEqual(r_ok.returncode, 0, (mode, ok_cmd, r_ok.stderr))
+            pack_hd = "python3 <<'EOF'\nopen('.agent-memory/gate.json','w').write('{}')\nEOF"
+            r_pack = self._guard(root, "Bash", command=pack_hd)
+            self.assertEqual(r_pack.returncode, 2, r_pack.stderr)
+            self.assertIn("a person makes it", r_pack.stderr)
+
 
 class GovernanceTests(unittest.TestCase):
     """Secret scan in the gate, provenance trailer, audit record, and what a maintainer checks."""
