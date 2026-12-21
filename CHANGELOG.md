@@ -11,7 +11,7 @@ Checked: 217 tests on Windows (Python 3.12) and on Linux (Python 3.14), each wit
 `PYTHONDONTWRITEBYTECODE`. On Windows the first run with bytecode files failed in 2 modules (`test_install`
 and `test_security`; in one, a temporary directory of `skill_eval.py` was still there after the run) while the
 Linux runs used the same computer. Each of the 2 modules passed alone, and the full run passed when it ran with
-nothing else on the computer. The cause is not found; it is not in this version's changes to the version number.
+nothing else on the computer. The cause is not found. The commit of this release changes only the version number and this file.
 CI runs the suite on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13) for the commit of
 this release, and the tag was made after it passed.
 
