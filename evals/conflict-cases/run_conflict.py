@@ -453,6 +453,21 @@ ALL_CASES = CASES + ABSTAIN_CASES
 ALL_GROUPS = GROUPS + ("abstain",)
 
 
+def remove_tree(path) -> None:
+    """shutil.rmtree(path, ignore_errors=True), but the read-only files go too.
+
+    Git writes its objects read-only. On Windows a read-only file cannot be deleted, and rmtree with
+    ignore_errors says nothing about it: each run left its `.git` directory in the temporary directory."""
+    def _writable_then_retry(func, failed, _exc):
+        try:
+            os.chmod(failed, 0o700)
+            func(failed)
+        except OSError:
+            pass  # in use, or not there: as with ignore_errors, the run does not stop for this
+
+    shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": _writable_then_retry})
+
+
 def run_shell(cmd: str, timeout: float, input=None, capture_output: bool = False, **kw) -> subprocess.CompletedProcess:
     """subprocess.run(cmd, shell=True, ...), but a timeout stops the whole process tree, not only the shell.
 
@@ -1191,7 +1206,7 @@ def one(task, a, out: Path, stop_event=None):
     except Exception as e:
         row.update(infra_error=f"{type(e).__name__}: {str(e)[:200]}", seconds=round(time.time() - t0, 1))
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        remove_tree(base)
     return row
 
 

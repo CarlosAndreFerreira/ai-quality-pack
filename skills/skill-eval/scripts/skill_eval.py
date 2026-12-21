@@ -80,6 +80,21 @@ EXAMPLE = {
 }
 
 
+def remove_tree(path) -> None:
+    """shutil.rmtree(path, ignore_errors=True), but the read-only files go too.
+
+    Git writes its objects read-only. On Windows a read-only file cannot be deleted, and rmtree with
+    ignore_errors says nothing about it: each run left its `.git` directory in the temporary directory."""
+    def _writable_then_retry(func, failed, _exc):
+        try:
+            os.chmod(failed, 0o700)
+            func(failed)
+        except OSError:
+            pass  # in use, or not there: as with ignore_errors, the run does not stop for this
+
+    shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": _writable_then_retry})
+
+
 def run_shell(cmd: str, timeout: float, input=None, capture_output: bool = False, **kw) -> subprocess.CompletedProcess:
     """subprocess.run(cmd, shell=True, ...), but a timeout stops the whole process tree, not only the shell.
 
@@ -273,7 +288,7 @@ def prepare_worktree(repo: Path, skills_src: Path, mutate: Optional[Callable[[Pa
 
 def cleanup(repo: Path, wt: Path) -> None:
     git("worktree", "remove", "--force", str(wt), cwd=repo)
-    shutil.rmtree(wt, ignore_errors=True)
+    remove_tree(wt)
     git("worktree", "prune", cwd=repo)
 
 
@@ -1070,7 +1085,7 @@ def prepare_case_repo(base: Path, case: dict, skills_src: Path, agents_src: Opti
             shutil.copytree(agents_src, ws / ".claude" / "agents", ignore=shutil.ignore_patterns(".backup"))
         (ws / ".git" / "info" / "exclude").write_text(".agents/\n.claude/\n.skill-eval-prompt.txt\n.skill-eval-verify-prompt.txt\n", encoding="utf-8")
     except BaseException:
-        shutil.rmtree(ws, ignore_errors=True)
+        remove_tree(ws)
         raise
     return ws
 
@@ -1220,7 +1235,7 @@ def cmd_judge(a) -> None:
             return idx, row
         finally:
             if own:
-                shutil.rmtree(wt, ignore_errors=True)
+                remove_tree(wt)
             else:
                 with git_lock:
                     cleanup(repo, wt)

@@ -632,12 +632,15 @@ class EvalsAndHardeningTests(unittest.TestCase):
                 {"id": i, "label": label, "repo": "repos/calc", "patch": f"{name}.diff", "prompt": "Judge the change."})
                 for i, label, name in (("c01", "correct", "good"), ("c02", "wrong", "bad"))) + "\n", encoding="utf-8")
             py = sys.executable.replace("\\", "/")
-            r = run([EVAL, "judge", "--cases", cases / "cases.jsonl", "--judge-cmd", f'"{py}" "{(cases / "judge.py").as_posix()}"'], root)
+            # Its own temporary directory: the system one also has the case repositories of the tests that run at the same time.
+            tmp = Path(t) / "tmp"
+            tmp.mkdir()
+            r = run([EVAL, "judge", "--cases", cases / "cases.jsonl", "--judge-cmd", f'"{py}" "{(cases / "judge.py").as_posix()}"'], root,
+                    env={"TMP": str(tmp), "TEMP": str(tmp), "TMPDIR": str(tmp)})
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("wrong work approved:    0/1", r.stdout)
             self.assertIn("correct work rejected:  0/1", r.stdout)
-            leftovers = [p for p in Path(tempfile.gettempdir()).glob("skill-eval-case-*") if (p / "calc.py").exists()]
-            self.assertEqual(leftovers, [])                           # each case repository is removed
+            self.assertEqual(list(tmp.iterdir()), [])                 # each case repository is removed, its `.git` also
 
     def test_gate_warns_when_the_change_rewrites_an_existing_test(self):
         with tempfile.TemporaryDirectory() as t:

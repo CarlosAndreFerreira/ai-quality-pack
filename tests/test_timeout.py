@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,9 +27,9 @@ SPAWNER = ("import subprocess, sys, time\n"
            "time.sleep(60)\n")
 
 
-def helper_source(path: Path) -> str:
+def helper_source(path: Path, names=NAMES) -> str:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     return "\n\n".join(ast.get_source_segment(path.read_text(encoding="utf-8"), n) for n in nodes)
 
 
@@ -63,6 +65,32 @@ class RunShellTests(unittest.TestCase):
             self.assertLess(time.time() - t0, 15)  # the open pipes of the grandchild must not make it wait
             time.sleep(3)
             self.assertFalse((Path(t) / "late.txt").exists(), "a grandchild outlived the timeout")
+
+
+class RemoveTreeTests(unittest.TestCase):
+    """The scripts that make a git repository for each run remove all of it, on Windows also."""
+
+    def test_the_three_scripts_have_the_same_helper(self):
+        first = helper_source(COPIES[1], ("remove_tree",))
+        self.assertEqual(first.count("def remove_tree("), 1)
+        for path in COPIES[2:]:
+            self.assertEqual(helper_source(path, ("remove_tree",)), first, path)
+        for path in COPIES[1:]:
+            # no other call may leave a repository: `ignore_errors` skips the read-only files of git on Windows
+            text = path.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"rmtree\((wt|ws|base), ignore_errors=True\)", path)
+
+    def test_a_read_only_file_and_a_missing_directory(self):
+        ns = {"os": os, "shutil": shutil, "sys": sys}
+        exec(helper_source(COPIES[1], ("remove_tree",)), ns)  # noqa: S102 - our own source, read from the repository
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t) / "repo"
+            (repo / "objects").mkdir(parents=True)
+            (repo / "objects/blob").write_text("x", encoding="utf-8")
+            os.chmod(repo / "objects/blob", stat.S_IREAD)             # as git writes its objects
+            ns["remove_tree"](repo)
+            self.assertFalse(repo.exists())
+            ns["remove_tree"](repo)                                   # not there: no error
 
 
 class GatedRunTimeoutTests(unittest.TestCase):

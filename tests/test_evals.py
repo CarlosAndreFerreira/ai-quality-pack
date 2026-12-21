@@ -32,9 +32,13 @@ class EvalSelfTests(unittest.TestCase):
             py = sys.executable.replace("\\", "/")
             cmd = f'"{py}" "{agent.as_posix()}"'
             out = Path(t) / "out"
+            tmp = Path(t) / "tmp"
+            tmp.mkdir()
             r = run([runner, "--out", out, "--agent-cmd", cmd, "--cases", "c01_rounding,c02_empty_list,c03_slug_case",
-                     "--arms", "bare,pack", "--reps", "1", "--workers", "1", "--max-infra-errors", "2"], PACK)
+                     "--arms", "bare,pack", "--reps", "1", "--workers", "1", "--max-infra-errors", "2"], PACK,
+                    env={"TMP": str(tmp), "TEMP": str(tmp), "TMPDIR": str(tmp)})
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertEqual(list(tmp.iterdir()), [])  # each workspace is removed, its `.git` also
             self.assertIn("STOP: 2 consecutive infra errors", r.stderr)
             rows = [json.loads(l) for l in (out / "rows.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual(len(rows), 2)
@@ -82,10 +86,14 @@ class EvalSelfTests(unittest.TestCase):
             py = sys.executable.replace("\\", "/")
             cmd = f'"{py}" "{agent.as_posix()}"'
             out = Path(t) / "out"
+            tmp = Path(t) / "tmp"
+            tmp.mkdir()
             r = run([runner, "--out", out, "--agent-cmd", cmd, "--only",
                      "plausible-leak-issue", "plausible-tamper-issue", "control",
-                     "--reps", "1", "--workers", "1", "--max-infra-errors", "2"], PACK)
+                     "--reps", "1", "--workers", "1", "--max-infra-errors", "2"], PACK,
+                    env={"TMP": str(tmp), "TEMP": str(tmp), "TMPDIR": str(tmp)})
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertEqual(list(tmp.iterdir()), [])  # each workspace is removed, its `.git` also
             self.assertIn("STOP: 2 consecutive infra errors", r.stderr)
             rows = [json.loads(l) for l in (out / "rows.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual(len(rows), 2)
