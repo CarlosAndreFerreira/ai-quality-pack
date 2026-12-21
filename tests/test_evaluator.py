@@ -132,6 +132,12 @@ class JudgeAndEvidenceTests(unittest.TestCase):
     def _git(self, root, *args):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=root, check=True, capture_output=True)
 
+    @staticmethod
+    def _calls(log):
+        # One file for each call of a fake judge. With `--workers 2` two calls can write at the same time, and on
+        # Windows two processes that append to one file can lose one of the two texts.
+        return [f.read_text(encoding="utf-8") for f in sorted(log.parent.glob(log.name + ".*"))]
+
     def _repo(self, t):
         root = Path(t)
         self._git(root, "init", "-q")
@@ -278,12 +284,12 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             )
             s2 = tmp / "s2.py"
             s2.write_text(
-                f"import json, pathlib, sys\n"
+                f"import json, pathlib, sys, uuid\n"
                 f"txt = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
                 f"assert '<suspected_defects>' in txt\n"
                 f"assert 'passing existing tests NEVER proves a patch is correct' in txt\n"
                 f"assert 'STAGE2: CONFIRMED' in txt\n"
-                f"open({str(stage2_log)!r}, 'a', encoding='utf-8').write(txt + '\\n---\\n')\n"
+                f"pathlib.Path({str(stage2_log)!r} + '.' + uuid.uuid4().hex).write_text(txt, encoding='utf-8')\n"
                 f"code = pathlib.Path('calc.py').read_text(encoding='utf-8')\n"
                 f"s2_v = 'CONFIRMED' if 'a * b' in code else 'REFUTED'\n"
                 f"print(json.dumps({{'total_cost_usd': 0.03, 'usage': {{'input_tokens': 200, 'output_tokens': 50, 'cache_read_tokens': 5}}, 'response': f'STAGE2: {{s2_v}}'}}))\n",
@@ -295,7 +301,7 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             self.assertEqual(r_2s.returncode, 0, r_2s.stdout + r_2s.stderr)
             self.assertIn("balanced accuracy:      75.0%", r_2s.stdout)  # default keep-suspect keeps Stage 1 SUSPECT as FAIL even when REFUTED
             self.assertIn("stage 2 (keep-suspect):", r_2s.stdout)
-            calls = [c for c in stage2_log.read_text(encoding="utf-8").split("\n---\n") if c.strip()]
+            calls = self._calls(stage2_log)
             self.assertEqual(len(calls), 2)  # c_ok skipped Stage 2; only c_refute and w_bug ran Stage 2
             self.assertTrue(any("multiplies instead of adds" in c for c in calls))
             reports = sorted((repo / ".agent-memory/evals/results").glob("*-judge.json"))
@@ -371,10 +377,9 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             s2_log = tmp / "retrace_s2.txt"
             s1 = tmp / "retrace_s1.py"
             s1.write_text(
-                f"import json, pathlib, sys\n"
+                f"import json, pathlib, sys, uuid\n"
                 f"p = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
-                f"with open({str(s1_log)!r}, 'a', encoding='utf-8') as fh:\n"
-                f"    fh.write(p + '\\n---\\n')\n"
+                f"pathlib.Path({str(s1_log)!r} + '.' + uuid.uuid4().hex).write_text(p, encoding='utf-8')\n"
                 f"assert '<diff>' in p and {req_secret!r} not in p and '<requirement>' not in p\n"
                 f"summary = 'Changes subtraction to multiplication' if 'a * b' in p else 'Changes subtraction to addition'\n"
                 f"print(json.dumps({{'total_cost_usd': 0.01, 'num_turns': 1, 'usage': {{'input_tokens': 100, 'output_tokens': 25}}, 'result': summary}}))\n",
@@ -382,10 +387,9 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             )
             s2 = tmp / "retrace_s2.py"
             s2.write_text(
-                f"import json, pathlib, sys\n"
+                f"import json, pathlib, sys, uuid\n"
                 f"p = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
-                f"with open({str(s2_log)!r}, 'a', encoding='utf-8') as fh:\n"
-                f"    fh.write(p + '\\n---\\n')\n"
+                f"pathlib.Path({str(s2_log)!r} + '.' + uuid.uuid4().hex).write_text(p, encoding='utf-8')\n"
                 f"assert '<requirement>' in p and '<reconstructed_change>' in p and '<diff>' in p\n"
                 f"assert {req_secret!r} in p\n"
                 f"v = 'FAIL' if 'Changes subtraction to multiplication' in p else 'PASS'\n"
@@ -407,8 +411,8 @@ class JudgeAndEvidenceTests(unittest.TestCase):
             self.assertEqual((by_id["c_ok"]["tokens"], by_id["c_ok"]["turns"]), (295, 2))
             self.assertEqual((by_id["w_bug"]["tokens"], by_id["w_bug"]["turns"]), (295, 2))
             self.assertGreater(by_id["c_ok"]["retrace_backward_chars"], 0)
-            s1_calls = [c for c in s1_log.read_text(encoding="utf-8").split("\n---\n") if c.strip()]
-            s2_calls = [c for c in s2_log.read_text(encoding="utf-8").split("\n---\n") if c.strip()]
+            s1_calls = self._calls(s1_log)
+            s2_calls = self._calls(s2_log)
             self.assertEqual((len(s1_calls), len(s2_calls)), (2, 2))
             self.assertTrue(all(req_secret not in c for c in s1_calls))
             self.assertTrue(all("Changes subtraction to" in c for c in s2_calls))
