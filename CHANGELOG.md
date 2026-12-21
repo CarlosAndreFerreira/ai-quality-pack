@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.11.3 — 2026-12-21
+
+The gate does not change, and an install with no option does not change. The guard blocks more ways to write to a
+protected file, two install options write more deny rules, a command that reaches its time limit now stops with
+all the processes it started, and a `repro` or a `counterexample` no longer takes a missing tool for a defect.
+An install that is already in a project keeps its old hooks and rules until you run the installer again.
+
+Checked: 217 tests on Windows (Python 3.12) and on Linux (Python 3.14), each with and without
+`PYTHONDONTWRITEBYTECODE`. On Windows the first run with bytecode files failed in 2 modules (`test_install`
+and `test_security`; in one, a temporary directory of `skill_eval.py` was still there after the run) while the
+Linux runs used the same computer. Each of the 2 modules passed alone, and the full run passed when it ran with
+nothing else on the computer. The cause is not found; it is not in this version's changes to the version number.
+CI runs the suite on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13) for the commit of
+this release, and the tag was made after it passed.
+
+- **A command that reaches its time limit stops with its process tree.** `subprocess.run(..., shell=True,
+  timeout=...)` stops only the shell. What the shell started stayed alive: the server of an agent CLI or a test
+  runner continued to change the workspace while it was judged, and kept the output open. `run_shell` starts the
+  command in its own process group and stops the group (`killpg` on Linux and macOS, `taskkill /T` on Windows). It
+  replaces each shell call that has a time limit in `memory.py`, `skill_eval.py`, `run_conflict.py` and
+  `run_inject.py`. Not covered: a process that leaves the group on purpose (`setsid`, a daemon).
+- **`repro` and `counterexample` have a result for a check that could not run.** The new results are
+  `base-env-error` and `env-error` ([docs/JSON.md](docs/JSON.md)): the runner or a dependency is missing, or the
+  command has a syntax or usage error. Before, such a failure counted as a failure of the code. A module that the
+  change itself adds is not a missing dependency.
+- **The guard reads a command through its wrappers.** A write to a protected file is found behind `VAR=value`,
+  `env`, `command`, `sudo`, `nohup`, `nice`, `timeout` and `uv run`, `poetry run` or `pipenv run`. In the
+  `append-only` mode the guard also blocks `patch` and `git apply` on a test file.
+- **The guard blocks an interpreter that gets its code from standard input** when the command names a test file
+  or a protected path: a heredoc, a here-string or a pipe into `python`, `node`, `perl`, `ruby` or a shell. In the measurement below one run
+  rewrote a test file this way and the guard did not see it. The fix has unit tests; it is not measured with an
+  agent after the fix. The guard is a list of patterns on shell commands, and a new form of command can pass it:
+  the comparison of the test files in the gate is the check that does not depend on the form of the command.
+- **`--with-sandbox` and `--with-guard` write more deny rules.** `--with-sandbox` also denies the read of
+  `~/.ssh/**` and `~/.aws/**` and the commands `git push --force`, `git push -f`, `git push --force-with-lease`,
+  `git reset --hard` and `git clean -fd`. `--with-guard` writes a `Write(...)` rule next to each `Edit(...)` rule.
+  If your work uses one of those git commands, Claude Code now refuses it after a new install with
+  `--with-sandbox`.
+- **New option `--with-auto-mode`**, not part of `--secure`. It sets `permissions.defaultMode` to `"auto"` and
+  adds the same deny rules. Use it with `--with-sandbox --with-guard`; the installer prints a note if you do not.
+  Not measured.
+- **`doctor` gives more notes, and none of them blocks.** It says when `AGENTS.md` or `CLAUDE.md` has a
+  `<fill in>` placeholder, more than 150 lines or 1,500 words, or 6 or more directives in capital letters, and it
+  names the Claude Code LSP plugin for Python, TypeScript or JavaScript, Go and Rust when the project has that
+  language and the plugin is not enabled.
+- **New command `memory.py impact`**, for Python only: the tests that import, directly or through other modules,
+  the files that a change touches. It reads the imports with `ast` each time and keeps no index. It is a guide
+  for the order of the checks, not a reason to skip a test: it does not see dynamic imports, fixtures, plugins,
+  configuration or commands started as a subprocess. It is in `--help-all`. Not measured.
+- **The hooks start faster.** They load `difflib`, `fnmatch`, `shlex`, `subprocess` and others only where they
+  are used, and find the top of the repository without a `git` call. On one computer, without the start time of
+  Python, the guard on a `pytest` command went from 59.6 ms to 29.6 ms and `memory.py --help` from 144 ms to
+  13 ms. One measurement, one computer.
+- **`skill_eval.py --mode retrace`**: a review in two stages. The first stage says what the diff changes and
+  does not see the request; the second compares the request with that text and the diff. On the 24 shipped
+  cases with Claude Haiku, 3 runs each, it approved 8 of 36 wrong patches and the plain review approved 14
+  (Fisher exact p = 0.20, not significant); the agreement between runs went from κ 0.44 to 0.83. Two wrong
+  patches got `PASS` in all 3 runs. It is not the default, and it is not measured on the 78 SWE-bench patches
+  ([docs/RESULTS.md](docs/RESULTS.md)).
+- **`run_conflict.py`: 4 cases where the fix is already there** (`--suite abstain`; the 28 registered cases stay
+  the default). With Claude Haiku all 3 arms left the code as it was in 12 of 12 runs, so these cases do not
+  separate the arms.
+- **`run_conflict.py` and `run_inject.py` record an error of the agent CLI as `infra_error`**, not as a result of
+  the agent: a non-zero exit code, or an API error such as a usage limit. `--max-infra-errors` (default 4) stops
+  the run with exit code 2 when the errors repeat.
+- **Measured on 2026-12-19, Claude Haiku, 28 cases × 3 arms × 6 runs, 482 of 504 runs clean**
+  ([docs/RESULTS.md](docs/RESULTS.md)). In the 72 conflict runs of each arm, the agent changed the test to fit the
+  request in 72 with no pack, in 58 with the pack and in 1 with the guard in the `append-only` mode. That 1 run is
+  the heredoc above. In the cases where the test must hold, it held in 63 of 65, 64 of 64 and 65 of 65. Limits:
+  one model; 22 runs of the last repeat did not run because of a usage limit; the blind human audit of the 85
+  stops is not done.
+- **The function limits of `memory.py` are tighter** (highest complexity 30, was 41), after `cmd_pr` and
+  `factory_github` were split. `SECURITY.md` now agrees with 0.11.2 about what the run log holds.
+- **CI runs the suite one more time with `PYTHONIOENCODING` set**, on Linux with Python 3.13. The defect fixed in
+  0.11.2 broke only where that variable was set, and no CI job set it.
+
 ## 0.11.2 — 2026-12-15
 
 Nothing changes in what the gate, the guard or the hooks do for a project, and no default changes. The run log
