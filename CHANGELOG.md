@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.11.4 — 2026-12-21
+
+On Windows, `skill_eval.py judge` and the two benchmark runners no longer leave a directory in the temporary
+directory for each run. The gate, the guard, the hooks and the installer do not change.
+
+### Fixed
+
+- **A case repository is removed on Windows also.** `skill_eval.py` makes a git repository for each judge case
+  that has its own code, and `evals/conflict-cases/run_conflict.py` and `evals/injection/run_inject.py` make one
+  for each run. The scripts removed it with `shutil.rmtree(ignore_errors=True)`. Git writes its objects
+  read-only, and on Windows a read-only file cannot be deleted, so the `.git` directory of each run stayed in
+  the temporary directory, with no message. The three scripts now have the same `remove_tree`, which makes the
+  file writable and tries again. On Linux and macOS there was no defect. The directories that the earlier
+  versions left are not removed: their names start with `skill-eval-case-`, `aqp-inject-` or `aqp-conflict-`,
+  and it is safe to delete them when no run is in progress.
+
+### Tests
+
+- **The test of the judge with case repositories gives the script its own temporary directory**, and that
+  directory must be empty at the end. Before, the test looked in the temporary directory of the system for
+  directories with a `calc.py`. It found the case repositories of the test modules that ran at the same time
+  under `tests/run_parallel.py`, and it did not see a `.git` directory that stayed. This is the cause of the
+  `test_security` failure that the 0.11.3 entry records. The cause of the `test_install` failure in that run is
+  not found; it did not occur again in more than 15 runs.
+- Two tests of the benchmark runners do the same check, one test calls `remove_tree` on a read-only file and on
+  a directory that is not there, and one test needs the three copies of `remove_tree` to be the same.
+
+Checked: 219 tests on Windows (Python 3.12) and on Linux (Python 3.14), each with and without
+`PYTHONDONTWRITEBYTECODE`, for the fix and again for this version. Without the fix, 5 of the 7 new or changed
+tests fail on Windows. CI runs the suite on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS
+(Python 3.13) for the commit of this release, and the tag was made after it passed.
+
 ## 0.11.3 — 2026-12-21
 
 The gate does not change, and an install with no option does not change. The guard blocks more ways to write to a
@@ -11,7 +43,8 @@ Checked: 217 tests on Windows (Python 3.12) and on Linux (Python 3.14), each wit
 `PYTHONDONTWRITEBYTECODE`. On Windows the first run with bytecode files failed in 2 modules (`test_install`
 and `test_security`; in one, a temporary directory of `skill_eval.py` was still there after the run) while the
 Linux runs used the same computer. Each of the 2 modules passed alone, and the full run passed when it ran with
-nothing else on the computer. The cause is not found. The commit of this release changes only the version number and this file.
+nothing else on the computer. The cause is not found. The commit of this release changes only the version
+number and this file.
 CI runs the suite on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13) for the commit of
 this release, and the tag was made after it passed.
 
