@@ -6,8 +6,9 @@
   python tests/run_parallel.py test_gate test_install
 
 This is for a local run before a push: the suite starts many commands (git, python), which is slow on Windows.
-CI runs `python -m unittest discover -s tests`, and that command decides. Each module makes its own temporary
-directories, so the modules do not share files. Exit code 0 when each module passes.
+CI runs `python -m unittest discover -s tests`, and that command decides. CI also runs this script in one job on
+Windows, because modules that run at the same time showed defects that the serial run did not. Each module makes
+its own temporary directories, so the modules must not share files. Exit code 0 when each module passes.
 """
 import argparse
 import concurrent.futures

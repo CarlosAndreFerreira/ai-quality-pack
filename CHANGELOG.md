@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- **CI runs the test modules at the same time in one job on Windows** (`python tests/run_parallel.py`, Python
+  3.13). The other jobs run the modules one after the other, and the two test defects that 0.11.4 corrects occur
+  only when two modules or two processes run at the same time. The installed files do not change.
+
 ## 0.11.4 — 2026-12-21
 
 On Windows, `skill_eval.py judge` and the two benchmark runners no longer leave a directory in the temporary

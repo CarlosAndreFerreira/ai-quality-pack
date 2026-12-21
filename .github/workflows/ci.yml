@@ -47,3 +47,15 @@ jobs:
           PYTHONIOENCODING: utf-8:surrogateescape
       - run: python skills/skill-evolve/scripts/validate_skills.py skills --strict
       - run: python skills/ste-writing/scripts/ste_lint.py README.md --lang en --threshold 60
+  parallel:
+    # The test modules at the same time, on Windows. The job above runs them one after the other, and that hid two
+    # defects until 0.11.4: a test that looked in the temporary directory of the system and found the directories
+    # of another module, and two processes that appended to one log file. `tests/run_parallel.py` is also the
+    # check that the contributing notes ask for before a push on Windows, so it must pass here.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: python tests/run_parallel.py
