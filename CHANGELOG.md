@@ -32,10 +32,11 @@ directory for each run. The gate, the guard, the hooks and the installer do not 
   failed this way in CI on Windows (Python 3.14) for the commit of the fix above; the verdicts were correct.
 
 Checked: 219 tests on Windows (Python 3.12) and on Linux (Python 3.14), each with and without
-`PYTHONDONTWRITEBYTECODE`, for the fix and again for this version. The change to the evaluator
-tests came after those runs: `test_evaluator` passed 3 times on Windows and once on Linux with it. Without the fix, 5 of the 7 new or changed
-tests fail on Windows. CI runs the suite on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS
-(Python 3.13) for the commit of this release, and the tag was made after it passed.
+`PYTHONDONTWRITEBYTECODE`, for the fix of `remove_tree` and again for this version. Without that fix, 5 of the
+7 new or changed tests fail on Windows. The change to the evaluator tests came after those runs: with it,
+`test_evaluator` passed 3 times on Windows and once on Linux. CI runs the suite on Linux and Windows
+(Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13) for the last commit of this version, and the tag was made
+after it passed.
 
 ## 0.11.3 — 2026-12-21
 
