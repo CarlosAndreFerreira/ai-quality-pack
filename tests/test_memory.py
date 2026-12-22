@@ -1228,8 +1228,8 @@ class OwnCodeTests(unittest.TestCase):
 
 
     def test_each_section_uses_only_the_sections_above_it(self):
-        # memory.py stays one file (CI copies it from the base branch), so its sections are its modules. They are in
-        # layers, from the utilities at the top to the command line at the end: a section uses only the sections above
+        # memory.py is one file (CI copies it from the base branch), built from src/memory/. Its sections are in layers,
+        # and the modules follow them: from the utilities at the top to the command line at the end: a section uses only the sections above
         # it, and a cycle between sections cannot come back. Move a shared helper up; do not call down.
         import ast
         src = MEM.read_text(encoding="utf-8")
@@ -1244,9 +1244,9 @@ class OwnCodeTests(unittest.TestCase):
         for node in tree.body:
             targets = [node] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else getattr(node, "targets", [])
             for t in targets:
-                name = getattr(t, "name", None) or getattr(t, "id", None)
-                if name:
-                    defined[name] = rank(node.lineno)
+                # `A, B = 1, 2` also: until the split into modules this test did not see such a constant
+                names = [t.name] if hasattr(t, "name") else [x.id for x in ast.walk(t) if isinstance(x, ast.Name)]
+                defined.update({name: rank(node.lineno) for name in names})
         upward = sorted({f"{getattr(node, 'name', node.lineno)} uses {x.id} ({marks[defined[x.id] - 1][1]})"
                          for node in tree.body for x in ast.walk(node)
                          if isinstance(x, ast.Name) and defined.get(x.id, 0) > rank(node.lineno)})

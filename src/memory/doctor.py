@@ -1,0 +1,136 @@
+"""Problems of the installation and of the project files."""
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import List
+
+from .base import GATE, ROOT, SETTINGS, git, hook_problems, plugin_note
+from .runlog import clean
+from .governance import LINT_RE, risk_rules
+
+
+# ---------------------------------------------------------------- doctor
+DOCTOR_SHOUT_RE = re.compile(r"\b(?:MUST|NEVER|ALWAYS|IMPORTANT|CRITICAL)\b")
+
+
+def doctor_context_notes() -> List[str]:
+    """Non-blocking hygiene notes for AGENTS.md and CLAUDE.md (placeholders, bloat, all-caps directives)."""
+    notes: List[str] = []
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        p = Path(name)
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if name == "CLAUDE.md" and text.strip() == "@AGENTS.md":
+            continue
+        if "<fill in>" in text:
+            notes.append(f"{name} still has '<fill in>' placeholders: replace them with your project's real commands")
+        lines = text.splitlines()
+        words = text.split()
+        if len(lines) > 150 or len(words) > 1500:
+            notes.append(f"{name} is large ({len(lines)} lines, {len(words)} words): trim repo overviews and rules the agent can infer from the codebase")
+        shouts = len(DOCTOR_SHOUT_RE.findall(text))
+        if shouts >= 6:
+            notes.append(f"{name} has {shouts} all-caps directives (MUST/NEVER/ALWAYS/IMPORTANT/CRITICAL): prefer hooks, deny rules and concise prose")
+    return notes
+
+
+DOCTOR_LSP_LANGS = (
+    ("Python", "pyright-lsp", ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile")),
+    ("TypeScript/JS", "typescript-lsp", ("tsconfig.json", "package.json")),
+    ("Go", "gopls-lsp", ("go.mod",)),
+    ("Rust", "rust-analyzer-lsp", ("Cargo.toml",)),
+)
+
+
+def doctor_lsp_notes() -> List[str]:
+    """Non-blocking note suggesting Claude Code's official LSP plugins for detected languages."""
+    try:
+        settings_text = SETTINGS.read_text(encoding="utf-8", errors="replace") if SETTINGS.is_file() else ""
+    except OSError:
+        settings_text = ""
+    langs: List[str] = []
+    plugins: List[str] = []
+    for lang, plugin, markers in DOCTOR_LSP_LANGS:
+        if plugin in settings_text:
+            continue
+        matched = any(Path(m).is_file() for m in markers)
+        if not matched and lang == "Python":
+            matched = any(Path(".").glob("*.py"))
+        if matched:
+            langs.append(lang)
+            plugins.append(plugin)
+    if not langs:
+        return []
+    return [f"code intelligence (LSP): detected {', '.join(langs)}; consider enabling Claude Code's official LSP "
+            f"plugin(s) ({', '.join(plugins)}) for live compiler/type diagnostics"]
+
+
+def cmd_doctor(a: argparse.Namespace) -> None:
+    """Check that the pack can do its work in this repository. Exit 1 when something will not work."""
+    import shlex
+    import shutil
+    problems: List[str] = []
+    notes: List[str] = []
+    if sys.version_info < (3, 9):
+        problems.append("Python 3.9 or later is needed")
+    if not git("rev-parse", "--is-inside-work-tree"):
+        problems.append("this is not a git repository: the gate cannot see changes, and `repro` cannot run")
+    if not ROOT.is_dir():
+        problems.append(f"{ROOT}/ is missing: run `memory.py init`")
+    else:
+        gi = ROOT / ".gitignore"
+        have = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
+        miss = [x for x in (".gate-pass", "events.jsonl", ".session", ".repro") if x not in have]
+        if miss:
+            problems.append(f"{gi.as_posix()} does not ignore {', '.join(miss)}: run `memory.py init`")
+    if plugin_note() and not SETTINGS.exists():
+        notes.append("the pack runs as a plugin: its hooks come from the plugin. They do not run in `claude -p --bare`: "
+                     "in unattended runs use `aqp-memory gated-run`")
+    elif not SETTINGS.exists():
+        notes.append("no .claude/settings.json: the Claude Code hooks are not installed")
+    else:
+        problems += hook_problems()
+        try:
+            hooks = json.loads(SETTINGS.read_text(encoding="utf-8")).get("hooks", {})
+        except ValueError:
+            hooks = {}
+            problems.append(f"{SETTINGS.as_posix()} is not valid JSON")
+        if "gate_on_stop.py" in json.dumps(hooks.get("Stop", [])):
+            notes.append("hooks do not run in `claude -p --bare`: in unattended runs use `memory.py gated-run`, and in CI run `memory.py gate` as its own step")
+        else:
+            notes.append("the Stop gate is not installed (`install.py project . --with-stop-gate`): the gate runs only when the agent runs it")
+    if not GATE.exists():
+        problems.append(f"no {GATE.as_posix()}: there is no completion gate, and `memory.py gate` fails. "
+                        "Create it with {\"commands\": [...]} and commit it")
+    else:
+        try:
+            gate_cfg = json.loads(GATE.read_text(encoding="utf-8"))
+            cmds = gate_cfg.get("commands", [])
+            problems += risk_rules(gate_cfg)[1]
+        except (ValueError, AttributeError):
+            cmds = None
+            problems.append(f"{GATE.as_posix()} is not valid JSON")
+        if cmds == []:
+            problems.append(f"{GATE.as_posix()} has no commands")
+        elif cmds and not any(LINT_RE.search(c) for c in cmds):
+            notes.append("the gate has no lint or type check command: maintainers reject a change for style and conventions "
+                         "also, not only for a failed test")
+        for c in cmds or []:
+            try:
+                exe = shlex.split(c, posix=os.name != "nt")[0].strip('"')
+            except (ValueError, IndexError):
+                continue
+            if not shutil.which(exe) and not Path(exe).exists():
+                problems.append(f"gate command `{clean(c, 80)}` cannot run: `{exe}` is not installed or not on PATH")
+    notes += doctor_context_notes()
+    notes += doctor_lsp_notes()
+    for p in problems:
+        print(f"PROBLEM: {p}")
+    for n in notes:
+        print(f"note: {n}")
+    print(f"doctor: {len(problems)} problem(s), {len(notes)} note(s)")
+    sys.exit(1 if problems else 0)

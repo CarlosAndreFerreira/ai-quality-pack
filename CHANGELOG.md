@@ -12,6 +12,17 @@
   (`--with-guard` protects the gate file), and the release after the block is not in the run log, because
   `memory.py` writes that log.
 
+### Changed
+
+- **The source of `memory.py` is 24 modules in `src/memory/`.** `python src/build_memory.py` builds the one file
+  that the pack installs. The installed file stays one file, because the CI workflow of each project copies only
+  `memory.py` from the base branch. No change of behaviour: 361 of the 362 top-level statements of the file are
+  the same, and the other one (`cmd_gate`) sets the policy hash through a new function, `set_policy`. Some
+  functions are in a different place in the file. A test and CI check that the built file is the result of the
+  modules.
+- **The test of the layers sees constants that are set together** (`A, B = 1, 2`). It did not see one, and the
+  review section used a constant of the evidence section below it. The constant is now in the review section.
+
 ### Tests
 
 - **CI runs the test modules at the same time in one job on Windows** (`python tests/run_parallel.py`, Python
