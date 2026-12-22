@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.11.5 — 2026-12-22
+
+The Stop hook no longer lets the agent finish in silence when `memory.py` is missing. The source of `memory.py` is
+now in modules; the pack still installs one file, and its behaviour does not change.
 
 ### Fixed
 
