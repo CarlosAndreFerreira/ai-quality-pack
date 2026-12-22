@@ -131,6 +131,31 @@ class SecurityTests(unittest.TestCase):
             r = run([GUARD], root, stdin=payload, env={"CLAUDE_PROJECT_DIR": str(root), "AGENT_PACK_UNLOCK": "1"})
             self.assertEqual(r.returncode, 0)                        # a person unlocked it for this session
 
+    def test_guard_blocks_the_removal_of_a_protected_folder_as_a_whole(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            for command in (
+                "rm -rf .agent-memory", "rm -rf .agent-memory/", "rm -rf ./.agent-memory/*", "rm -rf build .agent-memory",
+                "mv .agent-memory /tmp/x", "cd src && rm -rf ../.agent-memory", "sudo rm -r '.agent-memory'",
+                'rm -rf "$PWD/.agent-memory"', 'rm -rf "${CLAUDE_PROJECT_DIR}"/.agent-memory', f"rm -rf {root.as_posix()}/.agent-memory",
+                "rm -rf .agent*", "rm -rf .claude", "rm -rf .agents", "mv .github old", "git rm -r --cached .agent-memory",
+                "git clean -fdx .agent-memory", "find . -name .agent-memory -exec rm -rf {} +", "echo .agent-memory | xargs rm -rf",
+                "bash -c 'rm -rf .agent-memory'", "python3 -c \"import shutil; shutil.rmtree('.agent-memory')\"",
+                "python3 - <<'EOF'\nimport shutil\np = '.agent-memory'\nshutil.rmtree(p)\nEOF", "Remove-Item -Recurse -Force .agent-memory",
+            ):
+                r = self._guard(root, "Bash", command=command)
+                self.assertEqual(r.returncode, 2, (command, r.stderr))
+                self.assertIn("a person makes it", r.stderr)
+            for command in (
+                "ls -la .agent-memory", "git add .agent-memory", "git checkout HEAD -- .agent-memory", "mkdir -p .agent-memory",
+                "rm -rf build/.github", "rm -rf /tmp/copy/.claude", "rm -rf .agent-memory-old .github-pages", "rm .agent-memory/progress.md",
+                "find .agent-memory -name '*.jsonl'", "rm -rf build && ls .agent-memory", "grep -rn rm .agent-memory",
+                "git commit -m 'rm .agent-memory from the docs'", "python3 -c \"import os; print(os.listdir('.agent-memory'))\"",
+                "rm -rf .cache .coverage *.pyc", "cp -r .agent-memory /tmp/backup",
+            ):
+                r = self._guard(root, "Bash", command=command)
+                self.assertEqual(r.returncode, 0, (command, r.stderr))
+
     def test_guard_unwraps_command_prefixes_and_skill_shell_payloads(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

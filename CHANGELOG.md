@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **An agent cannot turn the gate off by removing the folder `.agent-memory/`.** The guard protected paths inside
+  the folders, such as `.agent-memory/gate.json` and `.claude/hooks`, but not a folder as a whole. Thus
+  `rm -rf .agent-memory` and `rm -rf .claude` were not blocked, and with no `.agent-memory/` the Stop hook let the
+  agent finish with no gate and no message. Found in a review of the code; no agent did it in our runs.
+  - The guard now blocks a command that removes or moves one of its folders: `rm`, `mv`, `git rm`, `git clean`,
+    `find -delete`, `xargs`, and inline code. A folder with the same name in another place, a read, a copy and
+    `git checkout HEAD -- .agent-memory` are not blocked.
+  - The Stop hook now stops the agent one time when the last commit has `.agent-memory/gate.json` and the folder is
+    gone. The message says how to restore it. The next stop goes on, so there is no loop.
+- Limits: the guard reads a command before it runs and is not a security boundary. A script file that removes the
+  folder is not seen by the guard, but the Stop hook then blocks one time. If the gate file was never committed, or
+  the agent commits the removal, the Stop hook cannot tell that project from one without the pack.
+
 ## 0.11.5 — 2026-12-22
 
 The Stop hook no longer lets the agent finish in silence when `memory.py` is missing. The source of `memory.py` is

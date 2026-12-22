@@ -89,6 +89,30 @@ class GateTests(unittest.TestCase):
             shutil.rmtree(root / ".agent-memory")  # the pack's memory was not started here: nothing to enforce
             self.assertEqual(stop(False).returncode, 0)
 
+    def test_stop_hook_blocks_once_when_the_committed_memory_folder_is_gone(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            self._project_with_failing_gate(root)
+            hook = root / ".claude/hooks/gate_on_stop.py"
+            stop = lambda active: run([hook], root, stdin=json.dumps({"stop_hook_active": active}))
+            git = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root, check=True, capture_output=True)
+            git("add", "-A")
+            git("commit", "-q", "-m", "pack")
+            shutil.rmtree(root / ".agent-memory")
+            r = stop(False)
+            self.assertEqual(r.returncode, 2)  # before, the agent finished with no gate and no message
+            self.assertIn("`.agent-memory/` is missing", r.stderr)
+            self.assertFalse((root / ".agent-memory").exists())  # the hook does not make an empty folder in its place
+            self.assertEqual(stop(True).returncode, 0)  # one block, not a loop
+            git("checkout", "HEAD", "--", ".agent-memory")  # the way back that the message gives
+            r = stop(False)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("Completion gate failed", r.stderr)
+            git("rm", "-r", "-q", ".agent-memory")  # a person removed the pack and committed that
+            git("commit", "-q", "-m", "no pack")
+            shutil.rmtree(root / ".agent-memory", ignore_errors=True)
+            self.assertEqual(stop(False).returncode, 0)
+
     def _project_with_failing_gate(self, root):
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], cwd=root, check=True)

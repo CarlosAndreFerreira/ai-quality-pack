@@ -6,6 +6,7 @@
 Protected: `.claude/`, `.agents/`, `.codex/`, `.opencode/`, `.github/workflows/`, `.github/CODEOWNERS`, `.agent-memory/gate.json`,
 `.agent-memory/config.json` and `.agent-memory/risk-waivers.jsonl`. A file tool on one of these paths is blocked. A shell command is blocked when one of
 its parts names a protected path and writes (redirection, rm, mv, cp, sed -i, tee, git checkout, an inline script).
+A command that removes or moves one of these folders as a whole (`rm -rf .agent-memory`, `mv .claude x`) is blocked too.
 Reading these files and running the pack's scripts is allowed.
 
 This stops an agent that edits its own checks by habit or because text in a file told it to. It is not a security
@@ -53,6 +54,13 @@ from pathlib import Path
 PROTECTED = (".claude/", ".agents/", ".agent/", ".gemini/", ".codex/", ".opencode/", ".github/workflows/", ".github/CODEOWNERS",
              ".agent-memory/gate.json", ".agent-memory/config.json", ".agent-memory/risk-waivers.jsonl")
 NAMES = re.compile(r"(\.claude/|\.agents/|\.agent/|\.gemini/|\.codex/|\.opencode/|\.github/workflows/|\.github/CODEOWNERS|\.agent-memory/(gate\.json|config\.json|risk-waivers\.jsonl))")
+# The folders as a whole. NAMES needs a path inside the folder, so `rm -rf .agent-memory` did not match it. Without
+# `.agent-memory/` the Stop hook has no gate to run.
+FOLDERS = ("agent-memory", "claude", "agents", "agent", "gemini", "codex", "opencode", "github")
+FOLDER = re.compile(r"(?:^|[\s\"'=(,/])\.(?:%s)/?(?=$|[\s\"'),;])" % "|".join(FOLDERS))
+REMOVERS = {"rm", "rmdir", "mv", "unlink", "shred", "remove-item", "move-item", "rename-item", "ri", "del", "rd", "move", "ren"}
+REMOVES = re.compile(r"\b(rm|rmdir|mv|rmtree|rmSync|rmdirSync|unlink|unlinkSync|remove|removedirs|rename|renameSync|replace|move|rm_rf|rm_r)\b"
+                     r"|\s-delete\b")
 # tools that change nothing: no check (OpenCode sends each tool call to the guard)
 READ_ONLY = {"read", "grep", "glob", "list", "ls", "notebookread", "webfetch", "websearch", "skill", "task", "subagent",
              "agent", "todowrite", "todoread", "update_plan", "lsp", "question"}
@@ -67,6 +75,8 @@ WRITES = re.compile(
 REDIRECT = re.compile(r"(?<![0-9&])[0-9]?>>?\s*[\"']?([^\s\"'&|;<>]+)")
 MESSAGE = ("Blocked: {what} is one of the files that check the agent's work (gate, hooks, skills, CI). "
            "Do not change it. If the task needs this change, stop and tell the user: a person makes it.\n")
+FOLDER_MESSAGE = ("Blocked: {what} removes or moves a folder with the files that check the agent's work (gate, hooks, "
+                  "skills, CI). Leave it. If the task needs this change, stop and tell the user: a person makes it.\n")
 TEST_PATH_RE = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]+\.py$|_test\.(py|go|rs)$"
                           r"|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)[^/]+Tests?\.(java|kt|cs)$")
 SKIP_RE = re.compile(r"@(pytest\.mark\.(skip|skipif|xfail)|unittest\.(skip|skipIf|skipUnless|expectedFailure)|Disabled|Ignore)\b"
@@ -280,6 +290,46 @@ def protected(path: str, project: Path) -> bool:
     except ValueError:
         return False
     return any(rel == p.rstrip("/") or rel.startswith(p if p.endswith("/") else p + "/") or rel == p for p in PROTECTED)
+
+
+def _is_pack_folder(token: str, project: Path) -> bool:
+    """True when a shell argument is one of the protected folders of this project: `.agent-memory`, `./.claude/`,
+    `../.agents/*`, `"$PWD"/.agent-memory`, `.agent*`. The same folder name in another place (`build/.github`) is not."""
+    path = re.sub(r"/+(\*|\.)?$", "", token.strip("\"'()"))
+    parent, _, name = path.rpartition("/")
+    stem = name[1:].rstrip("*")
+    if not name.startswith(".") or not (stem in FOLDERS or (name.endswith("*") and stem and any(f.startswith(stem) for f in FOLDERS))):
+        return False
+    if re.fullmatch(r"(?:[\"']?\$(?:\{\w+\}|\w+|\(pwd\))[\"']?|\.\.?)?(?:/\.\.?)*", parent):
+        return True
+    return parent == Path(os.path.abspath(str(project))).as_posix() or (os.name == "nt" and parent.endswith("/" + project.name))
+
+
+def removes_pack_folder(norm_cmd: str, project: Path) -> str:
+    """The part of a shell command that removes or moves a protected folder as a whole, or ""."""
+    if not re.search(r"\.(agent|claude|gemini|codex|opencode|github|a|c|g|o)", norm_cmd):
+        return ""
+    named = bool(FOLDER.search(norm_cmd))
+    for raw_part, piped_in in _split_shell_commands_piped(norm_cmd):
+        part = raw_part.strip()
+        toks = _unwrap_command_tokens(_split_shell_tokens(part))
+        if not toks:
+            continue
+        exe, rest = Path(toks[0].lstrip("({")).name, toks[1:]
+        if exe == "git":
+            words = [t for t in rest if not t.startswith("-")]
+            sub = next((w for w in words if w in ("rm", "mv", "clean")), "")
+            removes = bool(sub) and words.index(sub) <= 1  # `git -C <dir> rm` has the folder first
+        else:
+            removes = exe.lower() in REMOVERS
+        if removes and any(_is_pack_folder(t, project) for t in rest):
+            return part
+        if named and exe in ("find", "xargs") and REMOVES.search(part) and (FOLDER.search(part) or piped_in):
+            return part
+        # code from the command line, a heredoc or a pipe: the folder and the removal can be on different lines
+        if named and (_inline_eval(part) or _is_stdin_eval(exe, rest, part, piped_in)) and REMOVES.search(norm_cmd):
+            return part
+    return ""
 
 
 def guard_tests_mode(project: Path) -> str:
@@ -1063,6 +1113,10 @@ def main() -> int:
                     if _is_stdin_eval(exe, args_tok, part, piped_in):
                         sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
                         return 2
+        bad = removes_pack_folder(norm_cmd, project)
+        if bad:
+            sys.stderr.write(FOLDER_MESSAGE.format(what="`" + _shown(bad) + "`"))
+            return 2
     rules = load_spec_rules(project)
     if rules and (patch or not isinstance(command, str)):  # a script from the shell: the gate reads the diff
         bad = check_patch_specs(patch, cwd, project, rules) if patch else check_file_tool_specs(args, cwd, project, rules)

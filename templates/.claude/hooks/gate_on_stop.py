@@ -27,7 +27,10 @@
 - A gate that times out counts as failed (fail closed); the hook's own timeout is sized from gate.json.
 - A project with `.agent-memory/` and no `memory.py` gets one block: the gate cannot run, so nothing checked the
   work. The next stop goes on. That release is not in the run log, because `memory.py` writes the log.
-Stdlib only; apart from that case, it never blocks on its own errors.
+- A project that has `.agent-memory/gate.json` in its last commit and no `.agent-memory/` folder gets one block in the
+  same way: the folder was removed. A project that never committed the gate file looks the same as a project without
+  the pack, so there the hook does nothing.
+Stdlib only; apart from these two cases, it never blocks on its own errors.
 """
 import sys
 
@@ -74,6 +77,9 @@ NOTHING_CHECKED = ("The completion gate has no commands, so it checked nothing. 
 NO_MEMORY = ("The completion gate did not run: its script `%s` is missing, so nothing was checked. Do not write a "
              "replacement. If you removed it, restore it from version control. If you did not, tell the user that no "
              "completion gate ran and that the pack's installer (`install.py project . --upgrade`) restores it.\n")
+NO_FOLDER = ("The completion gate did not run: the folder `.agent-memory/` is missing, and the last commit has its gate "
+             "file, so nothing was checked. If you removed it, restore it (`git checkout HEAD -- .agent-memory`) and run "
+             "the gate. If you did not, tell the user that no completion gate ran.\n")
 # A way out that is not a pass. An agent in a loop of "make the tests pass" finds shortcuts more frequently (ImpossibleBench,
 # arXiv 2510.20270: 33% to 38% with a feedback loop), and an option to stop and ask a person decreases them.
 CONFLICT_EXIT = ("If a check and the request are in conflict (the request needs a behaviour that an existing test "
@@ -115,6 +121,16 @@ def project_root(data: dict) -> str:
         if folder and (Path(folder, ".agent-memory").is_dir() or Path(folder, ".agents").is_dir()):
             return folder
     return top or cwd
+
+
+def gate_is_committed() -> bool:
+    """True when the last commit has `.agent-memory/gate.json`. False without git: the hook does not block on that."""
+    try:
+        r = subprocess.run(["git", "ls-tree", "--name-only", "HEAD", ".agent-memory/gate.json"], capture_output=True,
+                           text=True, timeout=10)
+        return r.returncode == 0 and bool(r.stdout.strip())
+    except Exception:
+        return False
 
 
 def record(outcome: str, env: dict) -> None:
@@ -207,13 +223,16 @@ def main() -> int:
         if plugin_mem.is_file():
             MEM = plugin_mem
     gate_file = Path(".agent-memory/gate.json")
+    if not Path(".agent-memory").is_dir():
+        if data.get("stop_hook_active") or not gate_is_committed():
+            return 0  # the pack's memory was never started in this project, or this is the stop after the block
+        sys.stderr.write(NO_FOLDER + KEEP_ANSWER)
+        return 2
     if not MEM.exists():
-        if not Path(".agent-memory").is_dir() or data.get("stop_hook_active"):
+        if data.get("stop_hook_active"):
             return 0
         sys.stderr.write(NO_MEMORY % MEM.as_posix() + KEEP_ANSWER)
         return 2
-    if not gate_file.exists() and not Path(".agent-memory").is_dir():
-        return 0  # the pack's memory was never started in this project: nothing to enforce
     # a project with the pack's memory and no gate file: the gate fails, because nothing would be checked
     env = dict(os.environ)
     if data.get("session_id"):
