@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -70,6 +71,23 @@ class GateTests(unittest.TestCase):
             env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root))
             r = run([root / ".claude/hooks/gate_on_stop.py"], sub, stdin=json.dumps({}), env=env)
             self.assertEqual(r.returncode, 2)  # without the fix the hook found no gate and let the agent stop
+
+    def test_stop_hook_blocks_once_when_memory_py_is_missing(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            self._project_with_failing_gate(root)
+            hook = root / ".claude/hooks/gate_on_stop.py"
+            env = {k: v for k, v in os.environ.items() if k != "AGENT_MEMORY_SCRIPT"}
+            stop = lambda active: run([hook], root, stdin=json.dumps({"stop_hook_active": active}), env=env)
+            for folder in (".agents/skills", ".claude/skills"):  # without symlinks, .claude/skills is a second copy
+                (root / folder / "long-horizon/scripts/memory.py").unlink(missing_ok=True)
+            r = stop(False)
+            self.assertEqual(r.returncode, 2)  # before, the agent finished with no gate and no message
+            self.assertIn("did not run", r.stderr)
+            self.assertIn(".agents/skills/long-horizon/scripts/memory.py", r.stderr)
+            self.assertEqual(stop(True).returncode, 0)  # one block, not a loop
+            shutil.rmtree(root / ".agent-memory")  # the pack's memory was not started here: nothing to enforce
+            self.assertEqual(stop(False).returncode, 0)
 
     def _project_with_failing_gate(self, root):
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)

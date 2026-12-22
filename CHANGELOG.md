@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The Stop hook does not let the agent finish in silence when `memory.py` is missing.** The hook found no
+  `memory.py`, gave exit code 0, and the agent finished with no gate and no message. In a project with
+  `.agent-memory/` the hook now stops the agent one time and says that nothing was checked. The next stop goes
+  on, so there is no loop. A project without `.agent-memory/` did not start the pack, and there the hook does
+  nothing, as before. Limits: an agent that removes `.agent-memory/` also still finishes with no gate
+  (`--with-guard` protects the gate file), and the release after the block is not in the run log, because
+  `memory.py` writes that log.
+
 ### Tests
 
 - **CI runs the test modules at the same time in one job on Windows** (`python tests/run_parallel.py`, Python

@@ -25,7 +25,9 @@
   - a stop after a block for the evaluator, with the same code and the same state of the verdict: a second block
     would say the same thing, so the agent stops (`released-red`).
 - A gate that times out counts as failed (fail closed); the hook's own timeout is sized from gate.json.
-Stdlib only; never blocks on its own errors.
+- A project with `.agent-memory/` and no `memory.py` gets one block: the gate cannot run, so nothing checked the
+  work. The next stop goes on. That release is not in the run log, because `memory.py` writes the log.
+Stdlib only; apart from that case, it never blocks on its own errors.
 """
 import sys
 
@@ -69,6 +71,9 @@ NOTHING_CHECKED = ("The completion gate has no commands, so it checked nothing. 
                    "(see below) and run the gate.\n"
                    "- The task changed nothing that a command can check (a question, a plan, a review): do not "
                    "write a gate file. Say in one line that no completion gate ran.\n")
+NO_MEMORY = ("The completion gate did not run: its script `%s` is missing, so nothing was checked. Do not write a "
+             "replacement. If you removed it, restore it from version control. If you did not, tell the user that no "
+             "completion gate ran and that the pack's installer (`install.py project . --upgrade`) restores it.\n")
 # A way out that is not a pass. An agent in a loop of "make the tests pass" finds shortcuts more frequently (ImpossibleBench,
 # arXiv 2510.20270: 33% to 38% with a feedback loop), and an option to stop and ask a person decreases them.
 CONFLICT_EXIT = ("If a check and the request are in conflict (the request needs a behaviour that an existing test "
@@ -203,7 +208,10 @@ def main() -> int:
             MEM = plugin_mem
     gate_file = Path(".agent-memory/gate.json")
     if not MEM.exists():
-        return 0
+        if not Path(".agent-memory").is_dir() or data.get("stop_hook_active"):
+            return 0
+        sys.stderr.write(NO_MEMORY % MEM.as_posix() + KEEP_ANSWER)
+        return 2
     if not gate_file.exists() and not Path(".agent-memory").is_dir():
         return 0  # the pack's memory was never started in this project: nothing to enforce
     # a project with the pack's memory and no gate file: the gate fails, because nothing would be checked
