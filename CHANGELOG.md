@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.11.6 — 2026-12-22
+
+An agent that removes a folder of the pack no longer turns the gate off in silence. Run
+`install.py project . --upgrade` in each project: the two hooks changed.
+
+Checked: 226 tests on Linux and Windows, in CI (Python 3.9, 3.13 and 3.14). Not checked on macOS: GitHub had no macOS
+machine for the CI job, so no test of this version ran there before the release. Not measured with an agent.
 
 ### Fixed
 
