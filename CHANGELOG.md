@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The README starts with a header image (`docs/images/header.svg`). No script changed, and nothing was measured.
+
 ## 0.11.6 — 2026-12-22
 
 An agent that removes a folder of the pack no longer turns the gate off in silence. Run
