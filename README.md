@@ -1,3 +1,5 @@
+![AI Quality Pack: a shield with a check mark, beside a list of two passed checks and one failed check](docs/images/header.svg)
+
 # AI Quality Pack
 
 A portable quality layer for AI coding agents (Claude Code, Google Antigravity, Codex, OpenCode, and any [Agent Skills](https://agentskills.io/specification) client). It covers deterministic gates, minimal rules, long-horizon memory, an independent evaluator, learning from mistakes, and **measured**, human-approved skill evolution.
