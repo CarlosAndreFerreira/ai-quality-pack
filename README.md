@@ -111,21 +111,33 @@ Upstream (MIT, [mattpocock/skills](https://github.com/mattpocock/skills), pinned
 
 The default, for a task of one session:
 
+```mermaid
+flowchart TD
+    accTitle: The default loop for a task of one session
+    accDescr: A request leads to implementation and then to the gate, which runs the commands of the project. When the gate is red, the Stop hook blocks and the agent goes back to the implementation. When the gate is green, evidence --brief follows and a person reviews the diff.
+    R["Request"] --> I["Implement"]
+    I --> G["Gate: the commands of the project"]
+    G -->|"red: the Stop hook blocks"| I
+    G -->|"green"| E["evidence --brief"]
+    E --> P["A person reviews the diff"]
 ```
-request → implement → gate (the project's commands; the Stop hook blocks a red gate) → evidence --brief → a person reviews the diff
-             guard: the agent cannot change the gate, the hooks, or turn off an existing test
-             a test and the request in conflict → the Stop hook tells the agent to stop and to say which check conflicts
-             (measured: the agent left the test as it was in 21 of 72 such runs with Haiku and in 43 of 48 with Opus; see docs/RESULTS.md)
-```
+
+- The guard stops the agent from changes to the gate or to the hooks. The agent also cannot turn off an existing test.
+- If a test and the request are in conflict, the Stop hook tells the agent to stop and to say which check conflicts.
+- Measured: the agent left the test as it was in 21 of 72 such runs with Haiku and in 43 of 48 with Opus ([docs/RESULTS.md](docs/RESULTS.md)).
 
 Optional, for work over several sessions or where you want a recorded test from before the change:
 
-```
-request → feature add (criteria + tests, before the change) → implement → gate → repro → memory.py verdict
-             a defect that you suspect → memory.py counterexample (a command that shows it); the evaluator subagent can look for one
+```mermaid
+flowchart TD
+    accTitle: The optional loop with a test recorded before the change
+    accDescr: A request leads to feature add, which records criteria and tests before the change. Then come implementation, the gate, repro and the verdict of memory.py. For a defect that you suspect, memory.py counterexample runs a command that shows it.
+    R["Request"] --> F["feature add: criteria and tests,<br/>before the change"]
+    F --> I["Implement"] --> G["Gate"] --> P["repro"] --> V["memory.py verdict"]
+    D["A defect that you suspect"] --> C["memory.py counterexample:<br/>a command that shows it"]
 ```
 
-The evaluator subagent is not the default reviewer. On two sets of hard SWE-bench patches it was not better than a plain review of the issue and the diff, and it cost 4.5 times more ([docs/RESULTS.md](docs/RESULTS.md)). Lessons and `skill-evolve` stay available with `--full`.
+The evaluator subagent can look for a counterexample, but it is not the default reviewer. On two sets of hard SWE-bench patches it was not better than a plain review of the issue and the diff, and it cost 4.5 times more ([docs/RESULTS.md](docs/RESULTS.md)). Lessons and `skill-evolve` stay available with `--full`.
 
 ## Operating rules
 

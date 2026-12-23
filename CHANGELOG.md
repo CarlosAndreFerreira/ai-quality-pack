@@ -5,6 +5,8 @@
 ### Changed
 
 - The README starts with a header image (`docs/images/header.svg`). No script changed, and nothing was measured.
+- The section "The loop" of the README shows two Mermaid diagrams in place of two text blocks. No script changed,
+  and nothing was measured.
 
 ## 0.11.6 — 2026-12-22
 
