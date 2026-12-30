@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+Four ways around the gate and the guard are closed. Run `install.py project . --upgrade --with-guard` in each project
+that uses the guard: the hook and its matcher changed. Found in a review of the code, and reproduced on Windows without
+an agent; no agent did it in our runs. Not measured with an agent.
+
+### Fixed
+
+- **The configuration of the test runner is part of the test changes.** A new `conftest.py` that turned each failure
+  into a pass, or a `pytest.ini` with `addopts = --co`, made a red gate green with no warning. The gate now reports
+  these files. With `"block_test_changes": true` it fails when the change can change a result, until a person adds the
+  path to `"allowed_test_changes"`. In 160 stored agent patches, no patch touched such a file, so the rule stops none
+  of them. Those patches say nothing about a task that needs new test configuration.
+- **The guard reads PowerShell.** The hook did not start for the `PowerShell` tool of Claude Code on Windows, and it
+  did not know the cmdlets. `Remove-Item tests/test_app.py` was not blocked, while `rm` in Bash was. An install with
+  the old matcher gets the new one; a matcher that a person changed stays.
+- **The file `.gate-pass` alone is no longer a pass.** A script could write it, and then the gate skipped its commands
+  and the Stop hook let the agent finish with broken code. The run log must have the same pass. The guard blocks
+  writes to the two files.
+- **The gate sees a change that git was told to hide.** After `git update-index --skip-worktree` on a test, a new
+  expected value gave no warning. The guard blocks this command and writes to `.git/info/`.
+- Limits: the guard reads a command before it runs and is not a security boundary. A program can still forge the marker
+  and the run log together. CI runs `gate --force` and does not read them. A pytest plugin in an installed package is
+  not found.
+
 ### Changed
 
 - The README starts with a header image (`docs/images/header.svg`). No script changed, and nothing was measured.

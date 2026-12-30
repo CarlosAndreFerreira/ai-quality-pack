@@ -8,19 +8,67 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .base import EVENTS, GATE, GATE_PASS, ROOT, TASKS, git
-from .runlog import clean, git_ok, read_jsonl
+from .runlog import clean, event_hash, git_ok, read_jsonl
 from .records import load_tasks
 
 
 # ---------------------------------------------------------------- workspace state and configuration
-def gate_fresh():
-    """True when the completion gate passed for exactly this workspace. None when the repo has no gate."""
-    if not GATE.exists():
-        return None
+def pass_on_record(wh: str) -> bool:
+    """True when `.gate-pass` has this workspace hash and the run log agrees: its last gate run is a pass for the same
+    code. The marker alone is one line that any program can write, and the gate then skipped its commands. With the
+    run log off (AGENT_MEMORY_EVENTS=0) only the marker counts. A log without the run costs one more gate run."""
     try:
-        return GATE_PASS.read_text(encoding="utf-8").strip() == workspace_hash()
+        if GATE_PASS.read_text(encoding="utf-8").strip() != wh:
+            return False
     except OSError:
         return False
+    if os.environ.get("AGENT_MEMORY_EVENTS", "1") == "0":
+        return True
+    try:
+        with EVENTS.open("rb") as fh:  # the end of the log is sufficient: a pass is recent, or the gate runs again
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - 262144))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        with contextlib.suppress(ValueError, AttributeError):
+            rec = json.loads(line)
+            if rec.get("ev") == "gate" and rec.get("result") in ("pass", "fail"):
+                return rec["result"] == "pass" and rec.get("hash") == wh[:16] and rec.get("h") == event_hash(rec)
+    return False
+
+
+def gate_fresh():
+    """True when the completion gate passed for exactly this workspace. None when the repo has no gate."""
+    return pass_on_record(workspace_hash()) if GATE.exists() else None
+
+
+def hidden_changes() -> List[str]:
+    """Tracked files that differ from the index and that git was told not to look at (`git update-index
+    --skip-worktree` or `--assume-unchanged`). `git diff` and `git status` do not show them, so a changed test passed
+    the gate with no warning. A file that a sparse checkout left out is not on disk and is not a change."""
+    tagged = [(line[0], line[2:]) for line in git("-c", "core.quotepath=off", "ls-files", "-v").splitlines()
+              if line[:1] == "S" or line[:1].islower()]
+    if not tagged:
+        return []
+    here = [p for _, p in tagged if Path(p).is_file()][:500]
+    sparse = git("config", "core.sparseCheckout").lower() == "true"
+    out = [p for tag, p in tagged if not Path(p).exists() and not (tag in "Ss" and sparse)]
+    if here:
+        index = {}
+        for line in git("-c", "core.quotepath=off", "ls-files", "-s", "--", *here).splitlines():
+            meta, _, path = line.partition("\t")
+            index[path] = meta.split()[1]
+        out += [p for p, sha in zip(here, git("hash-object", "--", *here).splitlines()) if index.get(p) != sha]
+    return sorted(out)
+
+
+def add_hidden_changes(h) -> None:
+    """Put the hidden changes in a hash of the code: a pass from before such a change does not count for it."""
+    for f in hidden_changes():
+        h.update(b"hidden\0" + f.encode())
+        with contextlib.suppress(OSError):
+            h.update(Path(f).read_bytes())
 
 
 # Files that a run of the code writes, not a person: Python bytecode. When git does not track them and does not ignore
@@ -79,6 +127,7 @@ def code_state_hash() -> str:
             h.update(f.encode())
             with contextlib.suppress(OSError):
                 h.update(Path(f).read_bytes())
+        add_hidden_changes(h)
         return h.hexdigest()
     files: List[Path] = []
     for p in Path(".").rglob("*"):
@@ -111,6 +160,7 @@ def workspace_hash() -> str:
         h.update(f.encode())
         with contextlib.suppress(OSError):
             h.update(Path(f).read_bytes())
+    add_hidden_changes(h)
     return h.hexdigest()
 
 

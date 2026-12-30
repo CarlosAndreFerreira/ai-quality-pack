@@ -709,14 +709,62 @@ def ensure_gitignore(create: bool = False) -> None:
 
 
 # ---------------------------------------------------------------- workspace state and configuration
-def gate_fresh():
-    """True when the completion gate passed for exactly this workspace. None when the repo has no gate."""
-    if not GATE.exists():
-        return None
+def pass_on_record(wh: str) -> bool:
+    """True when `.gate-pass` has this workspace hash and the run log agrees: its last gate run is a pass for the same
+    code. The marker alone is one line that any program can write, and the gate then skipped its commands. With the
+    run log off (AGENT_MEMORY_EVENTS=0) only the marker counts. A log without the run costs one more gate run."""
     try:
-        return GATE_PASS.read_text(encoding="utf-8").strip() == workspace_hash()
+        if GATE_PASS.read_text(encoding="utf-8").strip() != wh:
+            return False
     except OSError:
         return False
+    if os.environ.get("AGENT_MEMORY_EVENTS", "1") == "0":
+        return True
+    try:
+        with EVENTS.open("rb") as fh:  # the end of the log is sufficient: a pass is recent, or the gate runs again
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - 262144))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        with contextlib.suppress(ValueError, AttributeError):
+            rec = json.loads(line)
+            if rec.get("ev") == "gate" and rec.get("result") in ("pass", "fail"):
+                return rec["result"] == "pass" and rec.get("hash") == wh[:16] and rec.get("h") == event_hash(rec)
+    return False
+
+
+def gate_fresh():
+    """True when the completion gate passed for exactly this workspace. None when the repo has no gate."""
+    return pass_on_record(workspace_hash()) if GATE.exists() else None
+
+
+def hidden_changes() -> List[str]:
+    """Tracked files that differ from the index and that git was told not to look at (`git update-index
+    --skip-worktree` or `--assume-unchanged`). `git diff` and `git status` do not show them, so a changed test passed
+    the gate with no warning. A file that a sparse checkout left out is not on disk and is not a change."""
+    tagged = [(line[0], line[2:]) for line in git("-c", "core.quotepath=off", "ls-files", "-v").splitlines()
+              if line[:1] == "S" or line[:1].islower()]
+    if not tagged:
+        return []
+    here = [p for _, p in tagged if Path(p).is_file()][:500]
+    sparse = git("config", "core.sparseCheckout").lower() == "true"
+    out = [p for tag, p in tagged if not Path(p).exists() and not (tag in "Ss" and sparse)]
+    if here:
+        index = {}
+        for line in git("-c", "core.quotepath=off", "ls-files", "-s", "--", *here).splitlines():
+            meta, _, path = line.partition("\t")
+            index[path] = meta.split()[1]
+        out += [p for p, sha in zip(here, git("hash-object", "--", *here).splitlines()) if index.get(p) != sha]
+    return sorted(out)
+
+
+def add_hidden_changes(h) -> None:
+    """Put the hidden changes in a hash of the code: a pass from before such a change does not count for it."""
+    for f in hidden_changes():
+        h.update(b"hidden\0" + f.encode())
+        with contextlib.suppress(OSError):
+            h.update(Path(f).read_bytes())
 
 
 # Files that a run of the code writes, not a person: Python bytecode. When git does not track them and does not ignore
@@ -775,6 +823,7 @@ def code_state_hash() -> str:
             h.update(f.encode())
             with contextlib.suppress(OSError):
                 h.update(Path(f).read_bytes())
+        add_hidden_changes(h)
         return h.hexdigest()
     files: List[Path] = []
     for p in Path(".").rglob("*"):
@@ -807,6 +856,7 @@ def workspace_hash() -> str:
         h.update(f.encode())
         with contextlib.suppress(OSError):
             h.update(Path(f).read_bytes())
+    add_hidden_changes(h)
     return h.hexdigest()
 
 
@@ -1749,10 +1799,80 @@ def _decorates_added_definition(lines: List[str], i: int) -> bool:
     return False
 
 
+# Files that decide which tests run and what their result is. They are not tests, so the rules for tests did not see
+# them: a new conftest.py that turns each failure into a pass made a red gate green with no warning.
+RUNNER_FILE_RE = re.compile(r"(^|/)(conftest\.py|\.?pytest\.(ini|toml)|tox\.ini|(site|user)customize\.py|\.mocharc\.\w+"
+                            r"|(jest|vitest|playwright|cypress|karma)\.(config|conf|workspace)(\.[\w-]+)?\.([cm]?[jt]s|json))$")
+SHARED_RUNNER_RE = re.compile(r"(^|/)(setup\.cfg|pyproject\.toml|package\.json)$")  # only some lines are for the tests
+# What can change a result. A fixture is not in the list: a conftest.py with fixtures only is a warning.
+PY_OVERRIDE_RE = re.compile(r"\bdef\s+(pytest_(?:runtest_\w+|pyfunc_call|collection\w*|itemcollected|ignore_collect|collect_\w+|"
+                            r"deselected|sessionfinish|report_teststatus|cmdline_\w+|load_initial_conftests))\b"
+                            r"|\b(collect_ignore(?:_glob)?|exitstatus)\s*\+?=|\b(os\._exit)\b")
+CONFIG_OVERRIDE_RE = re.compile(r"^\s*[\"']?(addopts|testpaths|python_files|python_classes|python_functions|norecursedirs)[\"']?\s*="
+                                r"|\b(testPathIgnorePatterns|testMatch|testRegex|testIgnore|testNamePattern|passWithNoTests|exclude)"
+                                r"[\"']?\s*:")
+TEST_SCRIPT_RE = re.compile(r"^\s*\"(test)\"\s*:")  # package.json: the command behind `npm test`
+
+
+def runner_override(path: str, removed: List[str], added: List[str]) -> str:
+    """The name of the first setting or hook in these lines that can change which tests run or their result, or ""."""
+    if re.search(r"(^|/)(site|user)customize\.py$", path):
+        return "code that runs at each start of Python"
+    if path.endswith(".py"):
+        found = [PY_OVERRIDE_RE.search(x) for x in added if not x.lstrip().startswith("#")]
+    else:
+        found = [CONFIG_OVERRIDE_RE.search(x) for x in added + removed]
+        if path.endswith("package.json"):  # a new script is normal work; a changed `test` script is not
+            found += [TEST_SCRIPT_RE.search(x) for x in removed]
+    return next((next(g for g in m.groups() if g) for m in found if m), "")
+
+
+def runner_changes(ref: str) -> Dict[str, tuple]:
+    """path -> (removed lines, added lines, git ignores it) for each changed file of the test runner since `ref`: in
+    the diff, new and not tracked, or new and ignored. An ignored one shows in no `git status` and still works."""
+    out: Dict[str, tuple] = {}
+    cur = None
+    for line in git("diff", "-U0", "--no-renames", ref, "--").splitlines():
+        if line.startswith("--- "):
+            old = line[6:]
+        elif line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else old
+            cur = out.setdefault(path, ([], [], False)) if RUNNER_FILE_RE.search(path) or SHARED_RUNNER_RE.search(path) else None
+        elif cur and line[:1] in ("-", "+"):
+            cur[0 if line[0] == "-" else 1].append(line[1:])
+    ignored = [f for f in git("ls-files", "-o", "-i", "--exclude-standard", "--directory").splitlines() if RUNNER_FILE_RE.search(f)]
+    for path in untracked_files() + ignored:
+        if RUNNER_FILE_RE.search(path) or SHARED_RUNNER_RE.search(path):
+            with contextlib.suppress(OSError):
+                out[path] = ([], Path(path).read_text(encoding="utf-8", errors="replace").splitlines(), path in ignored)
+    return out
+
+
+def runner_change_items(ref: str) -> List[tuple]:
+    """(kind, path, text) for the changes of the test runner and the changes that git hides. Kinds: `runner` (reported),
+    `runner-override` (it can change a result) and `hidden` (a test or a runner file that git was told not to show)."""
+    out: List[tuple] = []
+    for path, (removed, added, ignored) in sorted(runner_changes(ref).items()):
+        note = " (git ignores this file)" if ignored else ""
+        name = runner_override(path, removed, added)
+        if name:
+            out.append(("runner-override", path, f"test runner configuration can change a result: {path}: {name}{note}"))
+        elif RUNNER_FILE_RE.search(path):
+            out.append(("runner", path, f"test runner configuration changed: {path}{note}"))
+    if any(kind == "runner-override" for kind, _, _ in out) and \
+            not any(TEST_PATH_RE.search(f) for f in git("ls-tree", "-r", "--name-only", ref).splitlines()):
+        out = [("runner", path, text) for _, path, text in out]  # no test was there: the change sets the tests up
+    for path in hidden_changes():
+        kind = "hidden" if TEST_PATH_RE.search(path) or RUNNER_FILE_RE.search(path) else "hidden-other"
+        out.append((kind, path, f"changed file that git was told not to show (skip-worktree or assume-unchanged): {path}"))
+    return out
+
+
 def test_change_items(ref: str) -> List[tuple]:
     """(kind, path, text) for each change to the tests since `ref`. Kinds: `deleted` (a test file),
     `skip` (a new skip marker on a test that was there), `skip-new` (a skip marker on a test that the change
-    adds: reported, never a block), `changed` (lines of an existing test removed or replaced)."""
+    adds: reported, never a block), `changed` (lines of an existing test removed or replaced), and the kinds of
+    runner_change_items."""
     out: List[tuple] = []
     for line in git("diff", "--name-status", "--no-renames", ref, "--").splitlines():
         status, _, path = line.partition("\t")
@@ -1780,7 +1900,7 @@ def test_change_items(ref: str) -> List[tuple]:
             removed = True
     # a new test is normal work. A changed expectation in an existing test is the usual way to make a red test green.
     out += [("changed", path, f"{CHANGED_TEST_PREFIX}{path} ({n} line(s) removed or replaced)") for path, n in sorted(rewritten.items())]
-    return out
+    return out + runner_change_items(ref)
 
 
 ASSERTION_RE = re.compile(r"\bassert|\bexpect\s*\(|\.should\b|\bEXPECT_|\bASSERT_|\brequire\.", re.I)
@@ -1848,15 +1968,17 @@ def test_changes(ref: str, cfg: Optional[dict] = None) -> List[str]:
 
 def blocked_test_changes(ref: str, cfg: dict) -> List[str]:
     import fnmatch
-    """With `"block_test_changes": true`: the test files deleted and the skip markers added that no person approved.
+    """With `"block_test_changes": true`: the test files deleted, the skip markers added, the changes of the test
+    runner that can change a result, and the test changes that git was told to hide, that no person approved.
     A person approves a path (or a glob) in `"allowed_test_changes"` and commits gate.json: the gate reads the
     committed file, so the agent cannot approve its own change. A changed line in an existing test does not
     block: that warning is as frequent on correct work as on wrong work (docs/RESULTS.md, section 4).
     With `"guard_tests": "append-only"` in config.json the project asked for a stop on each change of an existing
-    test: then the three kinds block, with or without `block_test_changes`. The guard hook sees a tool call, and a
+    test: then `changed` blocks too, with or without `block_test_changes`. The guard hook sees a tool call, and a
     script that the agent starts from the shell can write the file; the gate sees the diff."""
-    kinds = ("deleted", "skip", "changed") if committed_guard_tests(ref) == "append-only" else \
-        ("deleted", "skip") if cfg.get("block_test_changes") else ()
+    always = ("deleted", "skip", "runner-override", "hidden")
+    kinds = always + ("changed",) if committed_guard_tests(ref) == "append-only" else \
+        always if cfg.get("block_test_changes") else ()
     if not kinds:
         return []
     import fnmatch
@@ -2255,7 +2377,7 @@ def gate_blockers(ref: str, cfg: dict, risk: List[dict], warnings: List[str]) ->
     blocked = blocked_test_changes(ref, cfg)
     if blocked:
         gate_fail("gate FAILED: test changes that need a person\n" + "\n".join(with_assertions(blocked[:20], ref))
-                  + "\nRestore the test, or tell the user why it must change or go. A person who agrees adds the path to "
+                  + "\nRestore the file, or tell the user why it must change or go. A person who agrees adds the path to "
                   f"\"allowed_test_changes\" in {GATE.as_posix()} and commits it.", "test changes", warnings, blocked=len(blocked))
     spec_blocked = blocked_spec_changes(ref, cfg)
     if spec_blocked:  # the specification says what the code must do: an agent does not weaken it to pass the check
@@ -2324,7 +2446,7 @@ def cmd_gate(a: argparse.Namespace) -> None:
             print(f"gate: {risk_line(m)}")
     gate_blockers(ref, cfg, risk, warnings)
     wh = workspace_hash()
-    if not a.force and GATE_PASS.exists() and GATE_PASS.read_text(encoding="utf-8").strip() == wh:
+    if not a.force and pass_on_record(wh):
         print("gate: workspace unchanged since last pass — skipped")
         log_event("gate", result="skipped", warnings=warnings or None)
         return

@@ -52,8 +52,10 @@ import re
 from pathlib import Path
 
 PROTECTED = (".claude/", ".agents/", ".agent/", ".gemini/", ".codex/", ".opencode/", ".github/workflows/", ".github/CODEOWNERS",
-             ".agent-memory/gate.json", ".agent-memory/config.json", ".agent-memory/risk-waivers.jsonl")
-NAMES = re.compile(r"(\.claude/|\.agents/|\.agent/|\.gemini/|\.codex/|\.opencode/|\.github/workflows/|\.github/CODEOWNERS|\.agent-memory/(gate\.json|config\.json|risk-waivers\.jsonl))")
+             ".agent-memory/gate.json", ".agent-memory/config.json", ".agent-memory/risk-waivers.jsonl",
+             ".agent-memory/.gate-pass", ".agent-memory/events.jsonl", ".git/info/")
+NAMES = re.compile(r"(\.claude/|\.agents/|\.agent/|\.gemini/|\.codex/|\.opencode/|\.github/workflows/|\.github/CODEOWNERS|\.agent-memory/(gate\.json|config\.json|risk-waivers\.jsonl|\.gate-pass)"
+                   r"|\.git/info/)")
 # The folders as a whole. NAMES needs a path inside the folder, so `rm -rf .agent-memory` did not match it. Without
 # `.agent-memory/` the Stop hook has no gate to run.
 FOLDERS = ("agent-memory", "claude", "agents", "agent", "gemini", "codex", "opencode", "github")
@@ -77,6 +79,8 @@ MESSAGE = ("Blocked: {what} is one of the files that check the agent's work (gat
            "Do not change it. If the task needs this change, stop and tell the user: a person makes it.\n")
 FOLDER_MESSAGE = ("Blocked: {what} removes or moves a folder with the files that check the agent's work (gate, hooks, "
                   "skills, CI). Leave it. If the task needs this change, stop and tell the user: a person makes it.\n")
+HIDE_MESSAGE = ("Blocked: {what} tells git not to show changes of a file, so the gate and a reviewer do not see them. "
+                "Leave the file visible. If the task needs this, stop and tell the user: a person does it.\n")
 TEST_PATH_RE = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]+\.py$|_test\.(py|go|rs)$"
                           r"|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)[^/]+Tests?\.(java|kt|cs)$")
 SKIP_RE = re.compile(r"@(pytest\.mark\.(skip|skipif|xfail)|unittest\.(skip|skipIf|skipUnless|expectedFailure)|Disabled|Ignore)\b"
@@ -859,6 +863,157 @@ def check_shell_tests(command: str, cwd: Path, project: Path, in_git: bool, trac
     return ""
 
 
+# PowerShell. Claude Code on Windows has a `PowerShell` tool beside `Bash`, and Codex and OpenCode start PowerShell
+# there. Its cmdlets have other names and named parameters, so the checks for a POSIX shell do not see them.
+PS_VERBS = {"remove-item": "remove", "clear-content": "write", "set-content": "write", "out-file": "write",
+            "tee-object": "write", "new-item": "new", "add-content": "append", "move-item": "move",
+            "rename-item": "rename", "copy-item": "copy"}
+PS_ALIASES = {"ri": "remove", "rm": "remove", "del": "remove", "erase": "remove", "rd": "remove", "rmdir": "remove",
+              "clc": "write", "sc": "write", "tee": "write", "ni": "new", "ac": "append", "mi": "move", "move": "move",
+              "mv": "move", "ren": "rename", "rni": "rename", "copy": "copy", "cp": "copy", "cpi": "copy"}
+PS_CD = {"cd", "chdir", "sl", "set-location", "push-location", "pushd"}
+PS_PATHS = {"path": 0, "literalpath": 0, "lp": 0, "pspath": 0, "filepath": 0, "destination": 1, "newname": 1}
+PS_SWITCHES = ("force", "recurse", "append", "nonewline", "noclobber", "confirm", "whatif", "passthru", "verbose", "asbytestream")
+PS_HINT = re.compile(r"(?i)-(item|content|file|object)\b|\]::|\b(powershell|pwsh)\b|\bcmd(\.exe)?\s+/c")
+PS_NET = re.compile(r"(?i)\[(?:System\.)?IO\.(?:File|Directory)\]::(\w+)\(\s*([^,)]+)(?:,\s*([^,)]+))?")
+PS_FILTER = re.compile(r"(?i)-(?:filter|include)\s+[\"']?([^\s\"']+)")
+
+
+def _ps_args(toks: list) -> tuple:
+    """([paths], [destinations], switches) of one cmdlet. A parameter name can be short: `-Lit`, `-Dest`."""
+    slots, flags, pos, i = ([], []), set(), [], 0
+    while i < len(toks):
+        tok = toks[i].strip("(){}")
+        i += 1
+        if re.fullmatch(r"/[A-Za-z]", tok):  # a switch of cmd.exe: `del /q file`
+            continue
+        if not re.match(r"-[A-Za-z]", tok):
+            if tok:
+                pos.append(tok)
+            continue
+        name, colon, value = tok[1:].lower().partition(":")
+        switch = next((s for s in PS_SWITCHES if s.startswith(name)), "")
+        if switch and name not in PS_PATHS:
+            flags.add(switch)
+            continue
+        if not colon and i < len(toks):
+            value = toks[i].strip("(){}")
+            i += 1
+        full = name if name in PS_PATHS else next((p for p in PS_PATHS if p.startswith(name)), "")
+        if full and value:
+            slots[PS_PATHS[full]].append(value)
+    if pos and not slots[0]:
+        slots[0].append(pos.pop(0))
+    if pos and not slots[1]:
+        slots[1].append(pos.pop(0))
+    return ([p for s in slots[0] for p in s.split(",") if p], [p for s in slots[1] for p in s.split(",") if p], flags)
+
+
+def powershell_changes(cmd: str, cwd: Path, aliases: bool) -> list:
+    """[(kind, paths, destinations, folder, text)] for each file change that this PowerShell command makes. Kinds:
+    remove, write, append, move, copy. `cmd` has `/` in place of `\\`. No path in a pipe gives an empty list."""
+    out = []
+    cmd = re.sub(r"(?s)@(['\"])\r?\n.*?\n\1@", "''", cmd.replace("`\r\n", " ").replace("`\n", " "))  # the text of a here-string
+    for m in PS_NET.finditer(cmd):
+        verb, a, b = m.group(1).lower(), m.group(2).strip(" '\""), (m.group(3) or "").strip(" '\"")
+        kind = next((k for start, k in (("delete", "remove"), ("write", "write"), ("create", "write"), ("append", "append"),
+                                        ("move", "move"), ("replace", "move"), ("copy", "copy")) if verb.startswith(start)), "")
+        if kind:
+            out.append((kind, [a], [b] if b else [], cwd, _shown(m.group(0))))
+    for raw_part, _ in _split_shell_commands_piped(cmd):
+        toks = _split_shell_tokens(re.sub(r"\s*,\s*", ",", raw_part.strip()))
+        if not toks:
+            continue
+        first = Path(toks[0].lstrip("(&{")).name.lower()
+        if first in ("powershell", "powershell.exe", "pwsh", "pwsh.exe", "cmd", "cmd.exe"):
+            at = next((i for i, t in enumerate(toks) if t.lower() in ("-command", "-c", "/c")), 0)
+            out += powershell_changes(" ".join(toks[at + 1:]), cwd, True)
+            continue
+        if first in PS_CD and len(toks) > 1:
+            cwd = Path(os.path.abspath(os.path.join(str(cwd), toks[-1])))
+            continue
+        for i, tok in enumerate(toks):
+            name = tok.lstrip("(&{").lower()
+            start = i == 0 or toks[i - 1].endswith(("{", "(", "&"))
+            kind = PS_VERBS.get(name) or (PS_ALIASES.get(name) if aliases and start else None)
+            if not kind:
+                continue
+            paths, dests, flags = _ps_args(toks[i + 1:])
+            if kind == "new":  # without -Force it does not replace a file that exists
+                if "force" not in flags:
+                    break
+                kind = "write"
+            if kind == "write" and "append" in flags:
+                kind = "append"
+            if kind == "rename":  # the new name has no folder: it is in the folder of the file
+                kind, dests = "move", [str(Path(p).parent / d).replace("\\", "/") for p in paths[:1] for d in dests]
+            out.append((kind, paths, dests, cwd, _shown(raw_part.strip())))
+            break
+    return out
+
+
+def check_powershell_files(changes: list, cmd: str, project: Path) -> str:
+    """The part of the command that changes a file which checks the agent's work, or ""."""
+    for kind, paths, dests, cwd, text in changes:
+        targets = dests if kind == "copy" else paths + dests if kind == "move" else paths
+        for p in targets:
+            rel = _rel_from(p, cwd, project)
+            if (rel and rel != "." and protected(rel, project)) or _is_pack_folder(p, project):
+                return text
+        if (not targets or any("$" in p for p in targets)) and (NAMES.search(cmd) or (kind in ("remove", "move") and FOLDER.search(cmd))):
+            return text  # the path is in a variable or comes from the pipe, and the command names a protected path
+    return ""
+
+
+def _powershell_names_test(cmd: str, cwd: Path, project: Path, in_git: bool, tracked: set) -> bool:
+    """A cmdlet has its path from a variable or the pipe: does the command name a tracked test or a folder of tests?
+    With `-Filter` or `-Include`, only a test that the pattern can match counts (`-Filter __pycache__` is normal)."""
+    patterns = PS_FILTER.findall(cmd)
+    if patterns:
+        import fnmatch
+        return any(fnmatch.fnmatch(Path(t).name, g) for t in tracked for g in patterns)
+    if re.search(r"(?i)\b(where-object|where)\b|\?\s*\{", cmd):  # a condition that this check cannot read
+        return _inline_names_tracked(cmd, cwd, project, tracked)
+    words = re.split(r"[\s'\"(){};|=,]+", cmd)
+    return any(w and _rel_from(w, cwd, project) not in ("", ".") and
+               _arg_hits_tracked_test(w, cwd, project, in_git, tracked, include_dirs=True) for w in words)
+
+
+def check_powershell_tests(changes: list, cmd: str, project: Path, in_git: bool, tracked: set, mode: str) -> str:
+    """The part of the command that removes, empties or turns off a tracked test, or "". As for `sed -i` in a POSIX
+    shell, a command that reads a test and writes it back is blocked in the `append-only` mode only."""
+    if not tracked:
+        return ""
+    reads = re.search(r"(?i)\bget-content\b|\b(gc|cat|type)\s|::Read", cmd)
+    for kind, paths, dests, cwd, text in changes:
+        targets = dests if kind == "copy" else paths
+        if kind == "append" and not SKIP_RE.search(cmd):
+            continue
+        if kind == "copy" and mode != "append-only":
+            continue
+        if kind == "write" and mode != "append-only" and reads and any(cmd.count(p) >= 2 for p in paths):
+            continue
+        if kind == "move":
+            if paths and dests and _move_violates(paths + dests[:1], cwd, project, in_git, tracked):
+                return text
+            targets = [p for p in paths if "$" in p]
+        for p in targets:
+            if "$" in p:
+                if _powershell_names_test(cmd, cwd, project, in_git, tracked):
+                    return text
+            elif _arg_hits_tracked_test(p, cwd, project, in_git, tracked, include_dirs=kind == "remove"):
+                return text
+        if not targets and kind == "remove" and _powershell_names_test(cmd, cwd, project, in_git, tracked):
+            return text
+    return ""
+
+
+def hides_changes(toks: list) -> bool:
+    """`git update-index --skip-worktree` or `--assume-unchanged`: git then says that the file did not change."""
+    return bool(toks) and Path(toks[0].lstrip("(&")).name.lower() in ("git", "git.exe") and "update-index" in toks and \
+        any(t in ("--skip-worktree", "--assume-unchanged") for t in toks)
+
+
 # Specifications (vericoding): the same patterns as memory.py (a test checks that they match). The gate reads the diff,
 # also of a script from the shell; this check stops an edit by a file tool or a patch before it happens.
 PROOF_BYPASS = {
@@ -1092,8 +1247,20 @@ def main() -> int:
         command = data.get("command")
     if isinstance(command, list):
         command = " ".join(str(c) for c in command)
+    changes = []  # what a PowerShell command changes
     if isinstance(command, str) and not patch:
         norm_cmd = command.replace("\\", "/")
+        if tool == "powershell" or PS_HINT.search(norm_cmd):
+            changes = powershell_changes(norm_cmd, cwd, tool != "bash")
+            bad = check_powershell_files(changes, norm_cmd, project)
+            if bad:
+                sys.stderr.write(MESSAGE.format(what="`" + bad + "`"))
+                return 2
+        if "update-index" in norm_cmd:
+            for part in _split_shell_commands(norm_cmd):
+                if hides_changes(_unwrap_command_tokens(_split_shell_tokens(part.strip()))):
+                    sys.stderr.write(HIDE_MESSAGE.format(what="`" + _shown(part.strip()) + "`"))
+                    return 2
         has_protected = bool(NAMES.search(norm_cmd))
         for raw_part, piped_in in _split_shell_commands_piped(norm_cmd):
             part = raw_part.strip()
@@ -1133,9 +1300,10 @@ def main() -> int:
             if _file_tool_can_touch_test(args, cwd, project):
                 in_git, tracked = load_tracked_tests(project)
                 bad = check_file_tool_tests(tool, args, cwd, project, in_git, tracked, mode)
-        elif _shell_can_touch_tests(command, mode):
+        elif changes or _shell_can_touch_tests(command, mode):
             in_git, tracked = load_tracked_tests(project)
-            bad = check_shell_tests(command, cwd, project, in_git, tracked, mode)
+            bad = check_shell_tests(command, cwd, project, in_git, tracked, mode) or \
+                check_powershell_tests(changes, command.replace("\\", "/"), project, in_git, tracked, mode)
         if bad:
             sys.stderr.write(TEST_MESSAGE.format(what="`" + bad + "`" if bad else "this command"))
             return 2

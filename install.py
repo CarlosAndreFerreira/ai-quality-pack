@@ -673,7 +673,11 @@ def remove_codeowners(root: Path) -> None:
 
 
 GUARD_PROTECTED_PATHS = ("./.claude/**", "./.agents/**", "./.github/workflows/**", "./.github/CODEOWNERS",
-                         "./.agent-memory/gate.json", "./.agent-memory/config.json", "./.agent-memory/risk-waivers.jsonl")
+                         "./.agent-memory/gate.json", "./.agent-memory/config.json", "./.agent-memory/risk-waivers.jsonl",
+                         "./.agent-memory/.gate-pass", "./.agent-memory/events.jsonl")
+# Claude Code on Windows has a PowerShell tool, and a matcher for Bash does not cover it.
+GUARD_MATCHER = "Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell|Monitor"
+OLD_GUARD_MATCHER = "Edit|MultiEdit|Write|NotebookEdit|Bash"  # an install before 0.11.7: it gets the new value
 GUARD_DENY = [f"{tool}({p})" for tool in ("Edit", "Write") for p in GUARD_PROTECTED_PATHS]
 
 
@@ -693,8 +697,12 @@ def add_guard(path: Path) -> None:
     deny += [r for r in GUARD_DENY if r not in deny]
     cmd = hook_command("PreToolUse")
     existing = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    if not any(h.get("command") == cmd for e in existing for h in e.get("hooks", [])):
-        existing.append({"matcher": "Edit|MultiEdit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": cmd}]})
+    ours = [e for e in existing if any(h.get("command") == cmd for h in e.get("hooks", []))]
+    for e in ours:
+        if e.get("matcher") == OLD_GUARD_MATCHER:
+            e["matcher"] = GUARD_MATCHER
+    if not ours:
+        existing.append({"matcher": GUARD_MATCHER, "hooks": [{"type": "command", "command": cmd}]})
     log(f"{'merged' if path.exists() else 'added'}: {path} (the agent may not change .claude/, .agents/, CI workflows, CODEOWNERS and the gate file)")
     log("NOTE: this stops an agent that edits its checks by habit or because a file told it to. It is not a security "
         "boundary: the checks that count run in CI. A person who must change these files starts the agent with AGENT_PACK_UNLOCK=1.")
