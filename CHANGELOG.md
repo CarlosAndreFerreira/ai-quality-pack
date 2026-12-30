@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+## 0.11.7 — 2026-12-30
+
 Four ways around the gate and the guard are closed. Run `install.py project . --upgrade --with-guard` in each project
 that uses the guard: the hook and its matcher changed. Found in a review of the code, and reproduced on Windows without
-an agent; no agent did it in our runs. Not measured with an agent.
+an agent; no agent did it in our runs.
+
+Checked: 240 tests in CI on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13). Not measured with
+an agent.
 
 ### Fixed
 
