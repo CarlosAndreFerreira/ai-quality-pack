@@ -21,7 +21,7 @@ from support import (  # noqa: E402
     TRANSCRIPT_AGENT,
     VAL,
     accept_later_tests,
-    run,
+    git_init, run,
     verdicts_without_records,
 )
 
@@ -1060,6 +1060,7 @@ class SkillCheckTests(unittest.TestCase):
 class EgmTests(unittest.TestCase):
     def test_with_egm_without_clis_prints_instructions(self):
         with tempfile.TemporaryDirectory() as t:
+            git_init(t)
             env = {"PATH": ""}
             r = run([INST, "project", t, "--no-upstream", "--profile", "none", "--with-egm"], t, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -1068,6 +1069,7 @@ class EgmTests(unittest.TestCase):
     def test_rust_profile_detection(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
+            git_init(root)
             (root / "Cargo.toml").write_text("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n", encoding="utf-8")
             r = run([INST, "project", root, "--no-upstream"], root)
             self.assertEqual(r.returncode, 0, r.stderr)

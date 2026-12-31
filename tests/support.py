@@ -30,6 +30,11 @@ def accept_later_tests(root):
     path.write_text(json.dumps(dict(data, accept_later_tests=True)), encoding="utf-8")
 
 
+def git_init(root):
+    """The installer refuses a folder that is not in a git repository."""
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+
+
 def run(args, cwd, stdin=None, env=None):
     # A dict literal, not dict(**env): a test that passes an env built from os.environ (test_workflow builds
     # one to point AGENT_GH at the fake gh) repeats PYTHONIOENCODING when the shell that runs the suite has

@@ -200,7 +200,8 @@ class PluginTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
             run([MEM, "init"], root)
             out = run([MEM, "doctor"], root).stdout
-            self.assertIn("the pack runs as a plugin", out)
+            self.assertIn("no hook is installed in this project, and doctor cannot see if one runs", out)
+            self.assertIn(PACK.as_posix(), out)
             self.assertNotIn("hooks are not installed", out)
 
 

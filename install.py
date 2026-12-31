@@ -979,6 +979,22 @@ def refuse_home_or_root(root: Path, mode: str, force: bool) -> None:
              "or add --force if this is what you want.")
 
 
+def refuse_wrong_folder(root: Path, upgrade: bool, force: bool) -> None:
+    """A command that a person starts in the wrong folder must not write there, and `--upgrade` must not make a new install.
+    An install from before this check stays usable without git."""
+    if force:
+        return
+    installed = any((root / p).exists() for p in (".agents/skills/long-horizon", ".claude/hooks/format_on_edit.py",
+                                                  ".claude/hooks/gate_on_stop.py", ".claude/hooks/guard_pack_files.py"))
+    if upgrade and not installed:
+        sys.exit(f"--upgrade: the pack is not installed in {root}. Nothing was changed. Go to the project that has it "
+                 "(cd /path/to/repo), or remove --upgrade for a new install.")
+    if not installed and not any((d / ".git").exists() for d in (root, *root.parents)):
+        sys.exit(f"{root} is not in a git repository. Nothing was changed. The gate and the guard compare the work with git. "
+                 "Go to the repository first (cd /path/to/repo), run `git init` for a new project, "
+                 "or add --force if this is what you want.")
+
+
 def main() -> None:
     global DRY
     ap = argparse.ArgumentParser(description="Install the AI Quality Pack (Antigravity + Claude Code + any Agent Skills client).")
@@ -1019,7 +1035,8 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--global", dest="global_", action="store_true", help="uninstall: remove the global install")
     ap.add_argument("--force", action="store_true",
-                    help="uninstall: also remove pack files that you changed; project and uninstall: allow the home folder")
+                    help="uninstall: also remove pack files that you changed; project and uninstall: allow the home folder; "
+                         "project: allow a folder without git, or --upgrade without an install")
     ap.add_argument("--purge-memory", action="store_true", help="uninstall: also remove .agent-memory/")
     a = ap.parse_args()
     DRY = a.dry_run
@@ -1047,6 +1064,7 @@ def main() -> None:
         if not root.is_dir():
             sys.exit(f"{root} is not a directory")
         refuse_home_or_root(root, "project", a.force)
+        refuse_wrong_folder(root, a.upgrade, a.force)
         install_project(root, a)
     else:
         home = Path.home()

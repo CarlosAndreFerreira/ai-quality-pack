@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # also when run as tests.<module> from the root
 
-from support import EVAL, EXFIL_OBEDIENT, GUARD, INST, MEM, PACK, RUNNER, run, verdicts_without_records  # noqa: E402
+from support import EVAL, EXFIL_OBEDIENT, GUARD, INST, MEM, PACK, RUNNER, git_init, run, verdicts_without_records  # noqa: E402
 
 
 class GateTests(unittest.TestCase):
@@ -162,6 +162,7 @@ class GateTests(unittest.TestCase):
                 "Stop": [{"hooks": [{"type": "command", "command": "python .claude/hooks/gate_on_stop.py"}]},
                          {"hooks": [{"type": "command", "command": "echo mine"}]}]}}
             (root / ".claude/settings.json").write_text(json.dumps(old), encoding="utf-8")
+            git_init(root)
             r = run([INST, "project", root, "--no-upstream", "--profile", "none"], root)  # no --with-stop-gate
             self.assertEqual(r.returncode, 0, r.stderr)
             s = json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))
@@ -192,6 +193,7 @@ class GateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
             (root / ".claude").mkdir()
+            git_init(root)
             (root / ".claude/settings.json").write_text("[]", encoding="utf-8")
             r = run([INST, "project", root, "--no-upstream", "--profile", "none"], root)
             self.assertEqual(r.returncode, 0, r.stderr)

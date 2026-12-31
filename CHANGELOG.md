@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The installer refuses the wrong folder.** `install.py project .` wrote the pack into any folder, for example one for
+  downloads. It now stops in a folder that is not in a git repository. `--upgrade` stops where the pack is not installed;
+  before, it made a new install. `--force` allows both. An install without git from before can still be upgraded.
+- **`doctor` no longer says that the hooks come from the plugin.** It cannot see if Claude Code loads the plugin. When it
+  runs from a clone of the pack, in a project without hooks, it now says that no hook is installed there.
+
 ## 0.11.8 — 2026-12-31
 
 A hook that fails or takes too long no longer lets the agent go on in silence, and the guard leaves a record of what it

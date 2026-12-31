@@ -5,9 +5,9 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
-from .base import GATE, ROOT, SETTINGS, git, hook_problems, plugin_note
+from .base import GATE, ROOT, SETTINGS, git, hook_problems, plugin_note, plugin_root
 from .runlog import clean
 from .governance import LINT_RE, risk_rules
 
@@ -93,27 +93,16 @@ def hook_limits(hooks: dict, gate_cfg: dict) -> List[str]:
     return out
 
 
-def cmd_doctor(a: argparse.Namespace) -> None:
-    """Check that the pack can do its work in this repository. Exit 1 when something will not work."""
-    import shlex
-    import shutil
+def doctor_hooks() -> Tuple[List[str], List[str]]:
+    """Problems and notes about the hooks of this project."""
     problems: List[str] = []
     notes: List[str] = []
-    if sys.version_info < (3, 9):
-        problems.append("Python 3.9 or later is needed")
-    if not git("rev-parse", "--is-inside-work-tree"):
-        problems.append("this is not a git repository: the gate cannot see changes, and `repro` cannot run")
-    if not ROOT.is_dir():
-        problems.append(f"{ROOT}/ is missing: run `memory.py init`")
-    else:
-        gi = ROOT / ".gitignore"
-        have = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
-        miss = [x for x in (".gate-pass", "events.jsonl", ".session", ".repro") if x not in have]
-        if miss:
-            problems.append(f"{gi.as_posix()} does not ignore {', '.join(miss)}: run `memory.py init`")
     if plugin_note() and not SETTINGS.exists():
-        notes.append("the pack runs as a plugin: its hooks come from the plugin. They do not run in `claude -p --bare`: "
-                     "in unattended runs use `aqp-memory gated-run`")
+        notes.append("no hook is installed in this project, and doctor cannot see if one runs. This copy of the pack is in "
+                     f"{plugin_root().as_posix()}: its hooks run only when Claude Code loads that folder as a plugin (`/hooks` "
+                     "in Claude Code lists them). Without the plugin, nothing starts the gate or the guard: use "
+                     "`install.py project . --with-stop-gate --with-guard`")
+        notes.append("plugin hooks do not run in `claude -p --bare`: in unattended runs use `aqp-memory gated-run`")
     elif not SETTINGS.exists():
         notes.append("no .claude/settings.json: the Claude Code hooks are not installed")
     else:
@@ -132,6 +121,31 @@ def cmd_doctor(a: argparse.Namespace) -> None:
             notes.append("hooks do not run in `claude -p --bare`: in unattended runs use `memory.py gated-run`, and in CI run `memory.py gate` as its own step")
         else:
             notes.append("the Stop gate is not installed (`install.py project . --with-stop-gate`): the gate runs only when the agent runs it")
+    return problems, notes
+
+
+def cmd_doctor(a: argparse.Namespace) -> None:
+    """Check that the pack can do its work in this repository. Exit 1 when something will not work."""
+    import shlex
+    import shutil
+    problems: List[str] = []
+    notes: List[str] = []
+    if sys.version_info < (3, 9):
+        problems.append("Python 3.9 or later is needed")
+    if not git("rev-parse", "--is-inside-work-tree"):
+        problems.append(f"{Path.cwd()} is not a git repository: the gate cannot see changes, and `repro` cannot run. "
+                        "Is this the folder of your project?")
+    if not ROOT.is_dir():
+        problems.append(f"{ROOT}/ is missing: run `memory.py init`")
+    else:
+        gi = ROOT / ".gitignore"
+        have = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
+        miss = [x for x in (".gate-pass", "events.jsonl", ".session", ".repro") if x not in have]
+        if miss:
+            problems.append(f"{gi.as_posix()} does not ignore {', '.join(miss)}: run `memory.py init`")
+    hook_state, hook_notes = doctor_hooks()
+    problems += hook_state
+    notes += hook_notes
     if not GATE.exists():
         problems.append(f"no {GATE.as_posix()}: there is no completion gate, and `memory.py gate` fails. "
                         "Create it with {\"commands\": [...]} and commit it")

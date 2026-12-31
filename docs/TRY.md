@@ -18,6 +18,8 @@ python3 /path/to/ai-quality-pack/install.py project . --with-stop-gate --with-gu
 - The Stop gate runs your tests when the agent wants to finish. If they fail, the agent gets the output and continues.
 - The guard blocks a call that changes the gate or the hooks, or that removes an existing test.
 
+The installer stops when the folder is not in a git repository. For a new project, run `git init` first.
+
 ## 2. Tell the gate what to run
 
 Open `.agent-memory/gate.json`. If the installer did not know your project type, the file is not there, and the gate fails until you write it. Put your own commands in it:

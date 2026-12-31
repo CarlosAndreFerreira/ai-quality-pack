@@ -122,10 +122,14 @@ def enter_project_root() -> None:
         os.chdir(project)
 
 
+def plugin_root() -> Path:
+    """The folder of the pack when this script is not a copy in a project."""
+    return Path(__file__).resolve().parents[3]
+
+
 def plugin_note() -> str:
     """One line for the agent when the pack runs as a plugin: the paths in the instructions are not in the project."""
-    here = Path(__file__).resolve()
-    root = here.parents[3]
+    root = plugin_root()
     if not (root / ".claude-plugin" / "plugin.json").is_file() or Path(".agents/skills/long-horizon/scripts/memory.py").exists():
         return ""
     return (f"The pack runs as a plugin from {root.as_posix()}. Where an instruction names "

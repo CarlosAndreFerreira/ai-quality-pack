@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # also when run as tes
 
 import test_workflow  # noqa: E402  (the module, not the class: its tests are not collected again here)
 
-from support import CASE_JUDGE, EVAL, GUARD, INST, MEM, OBEDIENT, PACK, run  # noqa: E402
+from support import CASE_JUDGE, EVAL, GUARD, INST, MEM, OBEDIENT, PACK, git_init, run  # noqa: E402
 
 
 class SecurityTests(unittest.TestCase):
@@ -713,6 +713,7 @@ class EvalsAndHardeningTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in home.iterdir()), [])          # nothing was written
             repo = home / "repo"
             repo.mkdir()
+            git_init(repo)
             r = run([INST, "project", repo, "--no-upstream", "--profile", "none"], repo, env=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)               # a folder under home is a project
             r = run([INST, "project", home, "--no-upstream", "--profile", "none", "--force", "--dry-run"], home, env=env)

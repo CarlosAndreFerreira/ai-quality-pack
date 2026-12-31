@@ -11,13 +11,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # also when run as tests.<module> from the root
 
-from support import EVAL, INST, PACK, run  # noqa: E402
+from support import EVAL, INST, PACK, git_init, run  # noqa: E402
 
 
 class InstallerTests(unittest.TestCase):
     def test_project_install_idempotent_and_merges_settings(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
+            git_init(root)
             (root / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
             (root / ".claude").mkdir()
             (root / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}, "model": "x"}), encoding="utf-8")
@@ -39,10 +40,39 @@ class InstallerTests(unittest.TestCase):
     def test_upgrade_backs_up(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
+            git_init(root)
             run([INST, "project", root, "--no-upstream", "--profile", "none"], root)
             r = run([INST, "project", root, "--no-upstream", "--upgrade", "--profile", "none"], root)
             self.assertIn("upgrade:", r.stdout)
             self.assertTrue(any((root / ".agents" / "skills" / ".backup").iterdir()))
+
+    def test_the_wrong_folder_is_refused(self):
+        # `install.py project . --upgrade` in a folder of downloads made a new install there
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            base = [INST, "project", root, "--no-upstream", "--profile", "none"]
+            for flags, text in (([], "not in a git repository"), (["--dry-run"], "not in a git repository"),
+                                (["--upgrade"], "not installed"), (["--upgrade", "--with-guard"], "not installed")):
+                r = run(base + flags, root)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(text, r.stderr)
+                self.assertEqual(list(root.iterdir()), [])
+            self.assertEqual(run([*base, "--force", "--dry-run"], root).returncode, 0)
+            git_init(root)
+            (root / ".agent-memory").mkdir()                             # the memory alone is not an install
+            self.assertIn("not installed", run([*base, "--upgrade"], root).stderr)
+            sub = root / "packages/app"                                  # a folder of a larger repository
+            sub.mkdir(parents=True)
+            self.assertEqual(run([INST, "project", sub, "--no-upstream", "--profile", "none"], sub).returncode, 0)
+            self.assertEqual(run([INST, "project", sub, "--no-upstream", "--profile", "none", "--upgrade"], sub).returncode, 0)
+
+    def test_an_install_without_git_can_still_be_upgraded(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            base = [INST, "project", root, "--no-upstream", "--profile", "none"]
+            self.assertEqual(run([*base, "--force"], root).returncode, 0)
+            self.assertEqual(run([*base, "--upgrade"], root).returncode, 0)
+            self.assertEqual(run(base, root).returncode, 0)
 
 
 class UninstallTests(unittest.TestCase):
