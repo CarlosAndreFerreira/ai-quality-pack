@@ -69,6 +69,7 @@ def doctor_lsp_notes() -> List[str]:
             f"plugin(s) ({', '.join(plugins)}) for live compiler/type diagnostics"]
 
 
+OWN_HOOK_RE = re.compile(r"(python3?) .*(?:memory\.py start|format_on_edit\.py|gate_on_stop\.py|guard_pack_files\.py)")
 HOST_HOOK_TIMEOUT = 600  # Claude Code: the limit of a command hook without `timeout`
 
 
@@ -91,6 +92,22 @@ def hook_limits(hooks: dict, gate_cfg: dict) -> List[str]:
         out.append("the guard hook has no `\"onFailure\": \"block\"`: a guard that cannot start lets the call go on. "
                    "Run the pack installer again with --with-guard")
     return out
+
+
+def hook_interpreter(hooks: dict) -> Tuple[List[str], List[str]]:
+    """The settings file is shared, and an install up to 0.11.9 has the Python name of the system that wrote it."""
+    import shutil
+    names = {m.group(1) for entries in hooks.values() for e in entries if isinstance(e, dict) for h in e.get("hooks") or []
+             if isinstance(h, dict) for m in [OWN_HOOK_RE.match(str(h.get("command")))] if m}
+    problems, notes = [], []
+    for name in sorted(names):
+        if shutil.which(name):
+            notes.append(f"the hooks start with `{name}`: they do not start on a system without that name (many Linux systems "
+                         "have only `python3`). Run the pack installer again")
+        else:
+            problems.append(f"the hooks start with `{name}`, and this system does not have it: no hook of the pack starts here. "
+                            "Run the pack installer again")
+    return problems, notes
 
 
 def doctor_hooks() -> Tuple[List[str], List[str]]:
@@ -117,6 +134,8 @@ def doctor_hooks() -> Tuple[List[str], List[str]]:
         except (OSError, ValueError):
             limits_cfg = {}
         problems += hook_limits(hooks, limits_cfg)
+        for found, more in zip((problems, notes), hook_interpreter(hooks)):
+            found += more
         if "gate_on_stop.py" in json.dumps(hooks.get("Stop", [])):
             notes.append("hooks do not run in `claude -p --bare`: in unattended runs use `memory.py gated-run`, and in CI run `memory.py gate` as its own step")
         else:

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Run `install.py project . --upgrade` in each project that has the pack: the hook commands changed. Codex asks you to trust
+its hooks again.
+
+### Fixed
+
+- **One hook command for Windows, Linux and macOS.** The installer wrote `python` on Windows and `python3` on other
+  systems, and the settings file is committed. On a Linux system without `python`, no hook of a Windows install started. We
+  reproduced it with the guard, without an agent. The command now selects the name on each system. The installer replaces
+  the old commands, and it removes the second copy of a hook when a project was installed on two systems. `doctor` reports
+  an old command.
+- **Git ignores the backups of `--upgrade`.** The `.backup` folders were new files for git, so `git add -A` put the old
+  versions in the commit.
+
 ## 0.11.9 — 2026-12-31
 
 `--upgrade` now updates all that it must update, and the formatter hook no longer rewrites files. Run

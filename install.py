@@ -96,14 +96,46 @@ HOOK_SCRIPTS = {
 STOP_TIMEOUT = 21600
 
 
-def hook_command(event: str) -> str:
+# The settings file is committed, so one command must run on each system: many Linux systems have no `python`, and on
+# Windows `python3` can be the Microsoft Store alias, which does not run. Windows sets OS=Windows_NT, also in Git Bash.
+ANY_PY = 'p=python3; [ "$OS" = Windows_NT ] && p=python; "$p"'
+
+
+def hook_command(event: str, py: str = ANY_PY) -> str:
     script, *args = HOOK_SCRIPTS[event]
-    return " ".join([PY, f'"$CLAUDE_PROJECT_DIR"/{script}', *args])
+    return " ".join([py, f'"$CLAUDE_PROJECT_DIR"/{script}', *args])
 
 
 def legacy_hook_commands(event: str) -> list:
-    """The relative-path commands that pack versions up to 0.4.2 wrote (with either interpreter name)."""
-    return [" ".join([py, *HOOK_SCRIPTS[event]]) for py in ("python", "python3")]
+    """What older versions wrote: relative paths (up to 0.4.2), and the interpreter of one system (up to 0.11.9)."""
+    return [c for py in ("python", "python3") for c in (" ".join([py, *HOOK_SCRIPTS[event]]), hook_command(event, py))]
+
+
+def renew_commands(entries: list, old: list, new: str) -> bool:
+    """Replace the commands of an older install in place. A project that was installed on two systems has the same hook
+    two times: one stays. The same command with another matcher is the choice of a person, and stays."""
+    changed, seen = False, set()
+    for e in [e for e in entries if isinstance(e, dict) and isinstance(e.get("hooks"), list)]:
+        for h in [h for h in e["hooks"] if isinstance(h, dict) and h.get("command") in (*old, new)]:
+            if e.get("matcher") in seen:
+                e["hooks"].remove(h)
+                changed = True
+                if not e["hooks"]:
+                    entries.remove(e)
+                continue
+            seen.add(e.get("matcher"))
+            changed = changed or h["command"] != new
+            h["command"] = new
+    return changed
+
+
+def backup_folder(parent: Path, stamp: str) -> Path:
+    """The folder for the old files of this upgrade. Git ignores it: a commit must not have the old versions."""
+    folder = parent / ".backup" / stamp
+    if not DRY:
+        folder.mkdir(parents=True, exist_ok=True)
+        (parent / ".backup" / ".gitignore").write_text("*\n", encoding="utf-8")
+    return folder
 
 
 def log(msg: str) -> None:
@@ -148,10 +180,9 @@ def move_old_name(dest: Path, src: Path, upgrade: bool, stamp: str) -> bool:
     if not upgrade:
         log(f"NOTE: {old} is the old name of {src.name}; --upgrade replaces it")
         return False
-    backup = dest / ".backup" / stamp / old.name
+    backup = backup_folder(dest, stamp) / old.name
     log(f"renamed: {old} → {dest / src.name} (backup → {backup})")
     if not DRY:
-        backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(old), str(backup))
     return True
 
@@ -176,10 +207,9 @@ def install_pack_skills(dest: Path, upgrade: bool) -> None:
             if not upgrade:
                 log(f"skip (exists; use --upgrade): {target}")
                 continue
-            backup = dest / ".backup" / stamp / src.name
+            backup = backup_folder(dest, stamp) / src.name
             log(f"upgrade: {target} (backup → {backup})")
             if not DRY:
-                backup.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(target), str(backup))
         else:
             log(f"added: {target}")
@@ -323,10 +353,9 @@ def add_or_upgrade(src: Path, dst: Path, upgrade: bool) -> None:
     if dst.read_bytes() == src.read_bytes():
         log(f"ok (up to date): {dst}")
         return
-    backup = dst.parent / ".backup" / dt.datetime.now().strftime("%Y%m%d-%H%M%S") / dst.name
+    backup = backup_folder(dst.parent, dt.datetime.now().strftime("%Y%m%d-%H%M%S")) / dst.name
     log(f"upgrade: {dst} (backup → {backup})")
     if not DRY:
-        backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(dst), str(backup))
         shutil.copy2(src, dst)
 
@@ -376,12 +405,16 @@ CODEX_HOOKS = {
 }
 
 
-def codex_entry(event: str, py: str = PY) -> dict:
+def codex_entry(event: str, py: str = ANY_PY) -> dict:
     matcher, script, *args = CODEX_HOOKS[event]
     hook = {"type": "command", "command": " ".join([py, f'"$(git rev-parse --show-toplevel)"/{script}', *args])}
     if event == "Stop":
         hook["timeout"] = STOP_TIMEOUT
     return {"matcher": matcher, "hooks": [hook]} if matcher else {"hooks": [hook]}
+
+
+def old_codex_commands(event: str) -> list:
+    return [codex_entry(event, py)["hooks"][0]["command"] for py in ("python", "python3")]
 
 
 def read_json_object(path: Path):
@@ -411,6 +444,7 @@ def install_codex(root: Path, stop_gate: bool, guard: bool) -> None:
         if not isinstance(existing, list):
             log(f"WARN: {path} has an unexpected shape; not modified")
             return
+        changed = renew_commands(existing, old_codex_commands(event), entry["hooks"][0]["command"]) or changed
         have = [h for e in existing if isinstance(e, dict) for h in e.get("hooks", []) if h.get("command") == entry["hooks"][0]["command"]]
         if not have:
             existing.append(entry)
@@ -444,7 +478,7 @@ def uninstall_codex(root: Path) -> None:
     for event in list(hooks):
         if event not in CODEX_HOOKS or not isinstance(hooks[event], list):
             continue
-        ours = {codex_entry(event, py)["hooks"][0]["command"] for py in ("python", "python3")}
+        ours = {codex_entry(event)["hooks"][0]["command"], *old_codex_commands(event)}
         for e in hooks[event]:
             if isinstance(e, dict) and isinstance(e.get("hooks"), list):
                 kept = [h for h in e["hooks"] if not (isinstance(h, dict) and h.get("command") in ours)]
@@ -541,13 +575,12 @@ def merge_settings(path: Path, stop_gate: bool = False, old_install: bool = Fals
         return
     hooks = data.setdefault("hooks", {})
     changed = False
-    for event in HOOK_SCRIPTS:  # an older install: rewrite its relative-path commands in place, also for a
-        # Stop gate that this run was not asked to add
-        for e in hooks.get(event, []) if isinstance(hooks.get(event), list) else []:
+    for event in HOOK_SCRIPTS:  # an older install: rewrite its commands in place, also for a Stop gate that this run
+        # was not asked to add
+        entries = hooks.get(event) if isinstance(hooks.get(event), list) else []
+        changed = renew_commands(entries, legacy_hook_commands(event), hook_command(event)) or changed
+        for e in entries:
             for h in e.get("hooks", []) if isinstance(e, dict) else []:
-                if isinstance(h, dict) and h.get("command") in legacy_hook_commands(event):
-                    h["command"] = hook_command(event)
-                    changed = True
                 if event == "Stop" and isinstance(h, dict) and h.get("command") == hook_command(event) and "timeout" not in h:
                     h["timeout"] = STOP_TIMEOUT  # an install before 0.11.8; a value that a person wrote stays
                     changed = True
@@ -888,8 +921,7 @@ def unmerge_settings(path: Path) -> None:
     except Exception:
         log(f"kept (no pack hooks found, or not valid JSON): {path}")
         return
-    ours = {event: {" ".join([py, f'"$CLAUDE_PROJECT_DIR"/{HOOK_SCRIPTS[event][0]}', *HOOK_SCRIPTS[event][1:]])
-                    for py in ("python", "python3")} | set(legacy_hook_commands(event)) for event in HOOK_SCRIPTS}
+    ours = {event: {hook_command(event), *legacy_hook_commands(event)} for event in HOOK_SCRIPTS}
     changed = False
     for event in list(hooks):
         entries = hooks[event] if isinstance(hooks[event], list) else None
