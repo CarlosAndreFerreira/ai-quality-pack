@@ -233,14 +233,14 @@ def fetch_upstream(dest: Path, update: bool, ref: str = UPSTREAM_REF) -> None:
                 (target / ".upstream").write_text(f"source={UPSTREAM_REPO}\npath={src.relative_to(repo).as_posix()}\nrev={rev}\n", encoding="utf-8")
 
 
-def link_dir(link: Path, target_rel: str, real: Path) -> None:
+def link_dir(link: Path, target_rel: str, real: Path, upgrade: bool) -> None:
     """Symlink link -> target_rel; fall back to a copy where symlinks are unavailable (Windows w/o dev mode)."""
     if link.is_symlink() or link.exists():
         if link.is_symlink():
             log(f"ok (link exists): {link}")
         else:
             log(f"WARN: {link} exists and is not a link; syncing pack skills into it")
-            install_pack_skills(link, upgrade=False)
+            install_pack_skills(link, upgrade)
         return
     if DRY:
         log(f"link: {link} -> {target_rel}")
@@ -251,7 +251,7 @@ def link_dir(link: Path, target_rel: str, real: Path) -> None:
         log(f"linked: {link} -> {target_rel}")
     except (OSError, NotImplementedError):
         shutil.copytree(real, link)
-        log(f"copied (symlinks unavailable): {link} — re-run the installer after skill updates to resync")
+        log(f"copied (symlinks unavailable): {link} — run the installer with --upgrade after skill updates to resync")
 
 
 def install_egm() -> None:
@@ -571,11 +571,11 @@ def install_project(root: Path, a: argparse.Namespace) -> None:
     install_pack_skills(skills, a.upgrade)
     if FULL and not a.no_upstream:
         fetch_upstream(skills, a.update_upstream, a.upstream_ref)
-    link_dir(root / ".claude" / "skills", os.path.join("..", ".agents", "skills"), skills)
+    link_dir(root / ".claude" / "skills", os.path.join("..", ".agents", "skills"), skills, a.upgrade)
     for extra in a.link:
         lp = root / extra
         rel = os.path.relpath(skills, lp.parent)
-        link_dir(lp, rel, skills)
+        link_dir(lp, rel, skills, a.upgrade)
 
     profiles = detect_profiles(root) if a.profile == "auto" else ([] if a.profile == "none" else [a.profile])
     log(f"profiles: {', '.join(profiles) or 'none detected (fill Commands in AGENTS.md by hand)'}")

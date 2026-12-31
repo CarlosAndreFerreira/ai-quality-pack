@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,32 @@ class InstallerTests(unittest.TestCase):
             r = run([INST, "project", root, "--no-upstream", "--upgrade", "--profile", "none"], root)
             self.assertIn("upgrade:", r.stdout)
             self.assertTrue(any((root / ".agents" / "skills" / ".backup").iterdir()))
+
+    def test_upgrade_also_updates_a_copy_of_the_skills(self):
+        """Windows without symlinks: .claude/skills and a --link folder are copies, and Claude Code reads the copy."""
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            git_init(root)
+            args = [INST, "project", root, "--profile", "none", "--link", ".other/skills"]
+            self.assertEqual(run(args, root).returncode, 0)
+            real = root / ".agents" / "skills"
+            copies = [root / ".claude" / "skills", root / ".other" / "skills"]
+            for copy in copies:
+                if copy.is_symlink():
+                    copy.unlink()
+                    shutil.copytree(real, copy)
+                (copy / "evaluator" / "SKILL.md").write_text("old", encoding="utf-8")
+                (copy / "my-skill").mkdir()
+            self.assertEqual(run(args, root).returncode, 0)
+            for copy in copies:  # without --upgrade nothing is replaced
+                self.assertEqual((copy / "evaluator" / "SKILL.md").read_text(encoding="utf-8"), "old")
+            result = run([*args, "--upgrade"], root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("use --upgrade", result.stdout)
+            for copy in copies:
+                self.assertEqual((copy / "evaluator" / "SKILL.md").read_bytes(), (real / "evaluator" / "SKILL.md").read_bytes())
+                self.assertEqual([p.read_text(encoding="utf-8") for p in copy.glob(".backup/*/evaluator/SKILL.md")], ["old"])
+                self.assertTrue((copy / "my-skill").is_dir())
 
     def test_the_wrong_folder_is_refused(self):
         # `install.py project . --upgrade` in a folder of downloads made a new install there

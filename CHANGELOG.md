@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.11.9 — 2026-12-31
+
+`--upgrade` now updates all that it must update, and the formatter hook no longer rewrites files. Run
+`install.py project . --upgrade` in each project that uses the pack, with the same options as before.
+
+Checked: 268 tests in CI on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13). Not measured with
+an agent, and not run in a live session of an agent.
+
 ### Fixed
 
 - **The installer refuses the wrong folder.** `install.py project .` wrote the pack into any folder, for example one for
@@ -16,6 +24,9 @@
 - **The formatter hook and Rust:** it changed the child modules of the edited file also, and it stopped at an `async fn`,
   because it did not give the edition. **On Windows, Prettier never ran.**
 - **`--upgrade` leaves a hook out that a person removed.** Before, the formatter hook came back.
+- **`--upgrade` also updates a copy of the skills.** On Windows without symlinks, `.claude/skills` is a copy, and a
+  folder of `--link` also. Claude Code reads the copy, and an upgrade left the old skills there. The old version goes to
+  `.backup`.
 - **`--upgrade` on Windows no longer stops in the middle** when its output goes to a file or a pipe. The arrow in one
   message has no character in cp1252.
 - **The installer and `doctor` say when git ignores the files of the pack.** With `.claude/` in an ignore rule, a commit did
