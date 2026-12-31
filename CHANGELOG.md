@@ -2,8 +2,13 @@
 
 ## Unreleased
 
-Run `install.py project . --upgrade` in each project that has the pack: the hook commands changed. Codex asks you to trust
-its hooks again.
+## 0.11.10 — 2026-12-31
+
+The hooks of one install now start on Windows, Linux and macOS. Run `install.py project . --upgrade` in each project that
+has the pack, with the same options as before: the hook commands changed. Codex asks you to trust its hooks again.
+
+Checked before the release: 275 tests on our own Windows and Linux systems, not on macOS. The CI run was not complete at
+the release. Not measured with an agent, and not run in a live session of an agent.
 
 ### Fixed
 
