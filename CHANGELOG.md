@@ -10,6 +10,12 @@
 - **`memory.py guard`** lists the blocks. A person marks one as a false alarm or as correct (`guard mark`), and
   `guard report` makes a text with counts only, with no project data, that a person can send. The pack sends nothing.
   Not measured with an agent. A block takes the time of one more Python start.
+- **`docs/TRY.md`**: one page for a first try, from the install to the removal. We ran its commands on a small project on
+  Windows, without an agent. Two issue forms take a use report and a false alarm of the guard.
+
+### Changed
+
+- `CONTRIBUTING.md` said that the effect on false "done" was not measured. It is measured, and the pack does not show it.
 
 ## 0.11.7 — 2026-12-30
 

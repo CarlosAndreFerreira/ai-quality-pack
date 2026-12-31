@@ -2,14 +2,14 @@
 
 Thank you for your interest. Bug reports, results from your own use, suggestions and pull requests are all welcome.
 
-This pack is a research preview. Its central claim is that it reduces false "done" on hard issues, and that claim is **not measured yet** ([docs/RESULTS.md](docs/RESULTS.md)). Some of the most useful contributions are not code.
+This pack is a research preview. Our measurements do not show that it makes an answer "done" more reliable on hard issues ([docs/RESULTS.md](docs/RESULTS.md)). What we do not know is if its checks are useful to other people in normal work. Some of the most useful contributions are not code.
 
 ## Ways to help
 
 | Contribution | Where |
 |---|---|
 | A bug in the pack | Open an issue. Give the command, the output, your OS and your Python version |
-| A use on a real project | Open an issue with what the pack found, what it missed, and what got in the way. Each real use so far found defects that the tests did not find |
+| A use on a real project | Follow [docs/TRY.md](docs/TRY.md), then open a "Use report" issue with what the pack found, what it missed, and what got in the way. Each real use so far found defects that the tests did not find |
 | A measurement | Open an issue or a pull request with the protocol, the raw numbers and the limits. Negative results are welcome too |
 | A suggestion or a question | Open an issue (or a discussion, if enabled) before a large pull request |
 | An adapter for another agent | See "Adapters for other agents" below |

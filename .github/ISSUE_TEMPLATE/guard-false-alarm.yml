@@ -1,0 +1,51 @@
+name: The guard blocked correct work
+description: A call that was right did not run.
+title: "False alarm: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Use a small example with other names, not the real command or path.
+        Did the guard let something through that it must block? Do not write it here: see SECURITY.md.
+  - type: dropdown
+    id: rule
+    attributes:
+      label: Rule
+      description: "`memory.py guard` shows it. Versions before the one with this command do not have it."
+      options:
+        - pack-file
+        - pack-folder
+        - hidden-change
+        - specification
+        - test-change
+        - test-change-append-only
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: An example of the blocked call
+      placeholder: "mv tests/test_a.py tests/unit/test_a.py"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why was the call correct?
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Version of the pack, operating system, agent
+      placeholder: 0.11.7, Windows 11, Claude Code
+    validations:
+      required: true
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Public text
+      options:
+        - label: I read this text, and I can share all of it in public.
+          required: true

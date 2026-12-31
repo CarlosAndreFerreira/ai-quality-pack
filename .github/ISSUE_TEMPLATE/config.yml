@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/CarlosAndreFerreira/ai-quality-pack/blob/main/SECURITY.md
+    about: Do not open a public issue. This page says how to report it.
+  - name: Try the pack in one project
+    url: https://github.com/CarlosAndreFerreira/ai-quality-pack/blob/main/docs/TRY.md
+    about: Install, see one block, send a report, remove.

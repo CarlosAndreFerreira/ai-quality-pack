@@ -44,6 +44,8 @@ Not measured: models of other suppliers, other agents than Claude Code, tasks th
 
 ## Install
 
+**First time here?** [docs/TRY.md](docs/TRY.md) takes you through one project: install, see one block, send a report, remove.
+
 Requires Python 3.9+ and git. No other dependencies. Works on Linux, macOS and Windows.
 
 ```bash

@@ -1,0 +1,63 @@
+name: Use report
+description: You tried the pack on a project. Tell us what helped and what got in the way.
+title: "Use report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Do not write the name of a client, code, paths, or other data that you cannot share.
+        A report that says "it was in the way, I removed it" is as useful as a good one.
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of `memory.py guard report`
+      description: Counts only. Read it before you paste it. Leave this empty if you do not have it.
+      render: markdown
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and model
+      placeholder: Claude Code, Sonnet
+    validations:
+      required: true
+  - type: input
+    id: time
+    attributes:
+      label: How long did you use the pack?
+      placeholder: 2 weeks, about 15 sessions
+    validations:
+      required: true
+  - type: textarea
+    id: helped
+    attributes:
+      label: What did a check find that you did not see before?
+      description: Write "nothing" if that is the answer.
+    validations:
+      required: true
+  - type: textarea
+    id: in_the_way
+    attributes:
+      label: What got in the way?
+    validations:
+      required: true
+  - type: dropdown
+    id: keep
+    attributes:
+      label: Do you still use it?
+      options:
+        - "Yes, all of it"
+        - "Yes, but I turned some parts off"
+        - "No, I removed it"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why, and which parts did you turn off?
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Public text
+      options:
+        - label: I read this text, and I can share all of it in public.
+          required: true
