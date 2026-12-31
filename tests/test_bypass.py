@@ -70,7 +70,8 @@ class GuardShellTests(unittest.TestCase):
         if command is not None:
             args["command"] = command
         data = json.dumps({"tool_name": tool, "tool_input": args, "cwd": str(self.root)})
-        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.root), "AGENT_PACK_UNLOCK": ""}), \
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.root), "AGENT_PACK_UNLOCK": "",
+                                          "AGENT_MEMORY_EVENTS": "0"}), \
                 mock.patch.object(sys, "stdin", io.StringIO(data)), contextlib.redirect_stderr(io.StringIO()):
             return self.guard.main()
 

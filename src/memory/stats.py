@@ -1,13 +1,13 @@
 """The `event` and `stats` commands."""
 import argparse
-import datetime as dt
 import json
 import re
 import sys
 from typing import Dict, List
 
-from .base import EVENTS, EVENTS_OLD, die, ensure, guard_secrets
-from .runlog import clean, log_event, read_jsonl
+from .base import EVENTS, die, ensure, guard_secrets
+from .guard_log import guard_data, period_events, print_guard
+from .runlog import clean, log_event
 
 
 # ---------------------------------------------------------------- run log commands
@@ -15,6 +15,8 @@ def cmd_event(a: argparse.Namespace) -> None:
     ensure()
     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,30}", a.ev):
         die("--ev must be a short lowercase name, e.g. stop")
+    if a.ev == "guard_mark":
+        die("a person judges a block: memory.py guard mark --id <id> --as false-alarm|correct")
     fields = {}
     for f in a.field:
         k, sep, v = f.partition("=")
@@ -86,6 +88,7 @@ def stats_data(evs: List[dict], days: int) -> dict:
                  "fails_by_command": dict(Counter(g.get("failed", "?") for g in failed).most_common(5))},
         "stop_hook": {"blocked": stops["blocked"] + stops["blocked-timeout"], "released_red": stops["released-red"],
                       "released_green": stops["released-green"]},
+        "guard": guard_data(evs),
         "features": {"passed": len(passes), "failed_gradings": len(grades) - len(passes),
                      "rounds_per_pass": round(sum(rounds) / len(rounds), 1) if rounds else None,
                      "verified_by": dict(Counter(g.get("verified_by", "?") for g in passes)),
@@ -106,6 +109,7 @@ def print_stats(data: dict) -> None:
     for c, n in g["fails_by_command"].items():
         print(f"  {n}× failed: {c}")
     print(f"stop hook: {st['blocked']} blocked · {st['released_red']} released without a passing gate")
+    print_guard(data["guard"])
     print(f"features: {f['passed']} passed · {f['failed_gradings']} failed gradings"
           + (f" · {f['rounds_per_pass']} evaluator rounds per pass" if f["rounds_per_pass"] is not None else "")
           + (" · verified by: " + ", ".join(f"{k} {v}" for k, v in f["verified_by"].items()) if f["passed"] else ""))
@@ -129,8 +133,7 @@ def print_stats(data: dict) -> None:
 
 def cmd_stats(a: argparse.Namespace) -> None:
     ensure()
-    since = (dt.datetime.now() - dt.timedelta(days=a.days)).isoformat(timespec="seconds")
-    evs = [e for p in (EVENTS_OLD, EVENTS) for e in read_jsonl(p) if str(e.get("ts", "")) >= since]
+    evs = period_events(a.days)
     data = stats_data(evs, a.days)
     c = data["coverage"]
     low = a.min_gate_coverage is not None and c["sessions"] and c["gate_checked"] / c["sessions"] < a.min_gate_coverage

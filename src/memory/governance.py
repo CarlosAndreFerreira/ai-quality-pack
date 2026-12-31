@@ -239,7 +239,7 @@ def cmd_provenance(a: argparse.Namespace) -> None:
     print(trailer if trailer else "provenance: off (set it with `memory.py provenance --set \"Assisted-by: AI coding agent\"`)")
 
 
-AUDIT_EVENTS = ("session_start", "gate", "gated-run", "stop", "feature", "repro", "pr", "triage")
+AUDIT_EVENTS = ("session_start", "gate", "gated-run", "stop", "feature", "repro", "pr", "triage", "guard_block", "guard_mark")
 
 
 def cmd_audit(a: argparse.Namespace) -> None:

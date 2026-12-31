@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **The guard leaves a record of each block.** Before, a blocked call left no line in the run log, so nobody could say
+  how often the guard helped or stopped correct work. The hook now writes the rule and the kind of call, and not the
+  command or the path. `memory.py stats` shows the counts.
+- **`memory.py guard`** lists the blocks. A person marks one as a false alarm or as correct (`guard mark`), and
+  `guard report` makes a text with counts only, with no project data, that a person can send. The pack sends nothing.
+  Not measured with an agent. A block takes the time of one more Python start.
+
 ## 0.11.7 — 2026-12-30
 
 Four ways around the gate and the guard are closed. Run `install.py project . --upgrade --with-guard` in each project

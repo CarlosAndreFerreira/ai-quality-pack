@@ -21,6 +21,7 @@ from .session import cmd_compact, cmd_init, cmd_progress, cmd_start
 from .feature_commands import cmd_feature
 from .lesson_commands import cmd_lesson
 from .task_commands import cmd_task
+from .guard_log import GUARD_VERDICTS, cmd_guard
 from .stats import cmd_event, cmd_stats
 
 
@@ -233,6 +234,14 @@ def main() -> None:
     s.add_argument("--ev", required=True)
     s.add_argument("--field", action="append", default=[], help="key=value (repeatable)")
     s.set_defaults(fn=cmd_event)
+    s = sub.add_parser("guard", help="what the guard hook blocked: list the blocks, judge one, or a report without project data")
+    s.add_argument("action", choices=["list", "mark", "report"], nargs="?", default="list")
+    s.add_argument("--days", type=int, default=30)
+    s.add_argument("--last", type=int, default=20, help="list: show at most this number of blocks")
+    s.add_argument("--id", help="mark: the id that `guard list` shows")
+    s.add_argument("--as", dest="verdict", choices=GUARD_VERDICTS, help="mark: was the block right? A person decides")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_guard)
     s = sub.add_parser("stats", help="run statistics from events.jsonl: gate failures, evaluator rounds, stop-hook releases")
     s.add_argument("--days", type=int, default=30)
     s.add_argument("--json", action="store_true")

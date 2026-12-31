@@ -56,6 +56,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import platform
 import re
 import subprocess
 import sys

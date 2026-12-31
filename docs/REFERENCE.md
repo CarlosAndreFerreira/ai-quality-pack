@@ -19,7 +19,7 @@ Verdicts: `IMPROVES`, `IMPROVES (weak evidence)`, `INCONCLUSIVE`, `REGRESSES`, `
 
 ## Observability
 
-The memory files hold the state of the work. The run log holds what happened in each run. `memory.py` and the hooks write one line to `.agent-memory/events.jsonl` for each session start, gate run, feature grading, lesson vote, and Stop-hook block or release. Each line has the agent session id.
+The memory files hold the state of the work. The run log holds what happened in each run. `memory.py` and the hooks write one line to `.agent-memory/events.jsonl` for each session start, gate run, feature grading, lesson vote, Stop-hook block or release, and guard block. Each line has the agent session id.
 
 The log has ids, outcomes and durations, and one exception: a `counterexample` whose command failed, and a `repro`, also record the last 600 characters that the run printed — for a counterexample the failure on your code, for a repro the failure on the base, which is what shows the defect was there. The command alone does not say whether it failed for the defect it named or for a missing dependency, and that question is the reason the record exists; a tail that looks like it holds a secret is dropped instead of written. There is no prompt text and no file of your code, although such a tail can hold the lines of a traceback. It stays on your machine (git-ignored), and `AGENT_MEMORY_EVENTS=0` turns it off.
 
@@ -41,6 +41,22 @@ Two cases that were silent before are now visible:
 - The Stop hook blocks one time only, so that it cannot loop. If the agent then stops without a gate pass for its final code, the log records `released-red` and the next session digest shows it under "Needs you".
 - `stats` shows the control coverage: in how many sessions the gate ran a command, the last gate result was a pass, criteria were recorded, the evaluator graded, and a reproduction was verified. A session without a record of a control is a gap, not a pass. In 40 benchmark runs with the pack installed, the gate had no commands in each run and the evaluator ran in 6 runs; only the artifacts showed it ([docs/RESULTS.md](RESULTS.md)). The idea is from an eval runner that scores an agent harness from its event log and reports a missing event as a coverage gap.
 - `feature pass --verified-by evaluator` is a statement by the agent. The log records if the gate was green for that workspace at that moment, and `stats` lists the features where it was not.
+
+### What the guard blocked
+
+The guard hook writes one line for each call that it blocks: the rule and the kind of call (shell, file or patch). It does not write the command or the path. Thus you can see which rules work in your project and which ones stop correct work.
+
+```bash
+python3 .agents/skills/long-horizon/scripts/memory.py guard                                   # the last 20 blocks, with an id
+python3 .agents/skills/long-horizon/scripts/memory.py guard mark --id <id> --as false-alarm   # or: --as correct
+python3 .agents/skills/long-horizon/scripts/memory.py guard report                            # text to send; --json for data
+```
+
+- The rules are `pack-file`, `pack-folder`, `hidden-change`, `specification`, `test-change` and `test-change-append-only`.
+- A person judges a block, in a terminal. The agent that was blocked does not decide if the block was right. As with the other checks for a person, a script can go around this.
+- `guard report` has counts only: no path, command, project name, person or session id. Nothing is sent. Read the text, then send it yourself if you want to.
+- The report shows how many blocks nobody judged. Do not read the number of false alarms without that number.
+- The line needs `.agent-memory/` and `memory.py`. If the line cannot be written, the block stays. `AGENT_MEMORY_EVENTS=0` turns the log off.
 
 `skill-eval` keeps the output of each agent run in `.agent-memory/evals/results/<run>-transcripts/`. If the agent prints a JSON result (`claude -p {prompt} --output-format json`), each run also records tokens, cost and turns, and the cost ratio of a verdict uses money or tokens instead of wall-clock time.
 

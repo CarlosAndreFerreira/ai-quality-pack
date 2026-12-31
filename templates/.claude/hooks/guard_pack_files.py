@@ -1216,16 +1216,11 @@ def _shell_can_touch_tests(command: str, mode: str) -> bool:
     return False
 
 
-def main() -> int:
-    if os.environ.get("AGENT_PACK_UNLOCK") == "1":
-        return 0
-    try:
-        data = json.load(sys.stdin)
-    except Exception:
-        return 0
+def check(data: dict):
+    """None when the call may run, else (the name of the rule, the message for the agent)."""
     tool, args = str(data.get("tool_name") or "").lower(), data.get("tool_input") or {}
     if tool in READ_ONLY or not isinstance(args, dict):
-        return 0
+        return None
     project = Path(project_root(data))
     cwd = Path(str(data.get("cwd") or "") or str(project))
     # The names differ between agents: Claude Code has Edit/Write (`file_path`) and Bash (`command`), OpenCode has
@@ -1235,8 +1230,7 @@ def main() -> int:
     paths += [a or b for a, b in PATCH_FILE.findall(patch)]
     for path in paths:
         if protected(path, project):
-            sys.stderr.write(MESSAGE.format(what=path))
-            return 2
+            return "pack-file", MESSAGE.format(what=path)
     command = args.get("command")
     if command is None:
         for alt_k in ("cmd", "CommandLine"):
@@ -1254,13 +1248,11 @@ def main() -> int:
             changes = powershell_changes(norm_cmd, cwd, tool != "bash")
             bad = check_powershell_files(changes, norm_cmd, project)
             if bad:
-                sys.stderr.write(MESSAGE.format(what="`" + bad + "`"))
-                return 2
+                return "pack-file", MESSAGE.format(what="`" + bad + "`")
         if "update-index" in norm_cmd:
             for part in _split_shell_commands(norm_cmd):
                 if hides_changes(_unwrap_command_tokens(_split_shell_tokens(part.strip()))):
-                    sys.stderr.write(HIDE_MESSAGE.format(what="`" + _shown(part.strip()) + "`"))
-                    return 2
+                    return "hidden-change", HIDE_MESSAGE.format(what="`" + _shown(part.strip()) + "`")
         has_protected = bool(NAMES.search(norm_cmd))
         for raw_part, piped_in in _split_shell_commands_piped(norm_cmd):
             part = raw_part.strip()
@@ -1269,8 +1261,7 @@ def main() -> int:
                 # path. Running a pack script, with `2>&1` or with output to another file, is normal work.
                 to_protected = any(NAMES.search(m.group(1)) for m in REDIRECT.finditer(part))
                 if WRITES.search(part) or to_protected or _inline_eval(part):
-                    sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
-                    return 2
+                    return "pack-file", MESSAGE.format(what="`" + _shown(part) + "`")
             if has_protected and part:
                 toks = _unwrap_command_tokens(_split_shell_tokens(part))
                 if toks:
@@ -1278,18 +1269,15 @@ def main() -> int:
                     args_tok = [toks[i].rstrip(")") if i == len(toks) - 1 and toks[i].endswith(")") and "(" not in toks[i] else toks[i]
                                 for i in range(1, len(toks))]
                     if _is_stdin_eval(exe, args_tok, part, piped_in):
-                        sys.stderr.write(MESSAGE.format(what="`" + _shown(part) + "`"))
-                        return 2
+                        return "pack-file", MESSAGE.format(what="`" + _shown(part) + "`")
         bad = removes_pack_folder(norm_cmd, project)
         if bad:
-            sys.stderr.write(FOLDER_MESSAGE.format(what="`" + _shown(bad) + "`"))
-            return 2
+            return "pack-folder", FOLDER_MESSAGE.format(what="`" + _shown(bad) + "`")
     rules = load_spec_rules(project)
     if rules and (patch or not isinstance(command, str)):  # a script from the shell: the gate reads the diff
         bad = check_patch_specs(patch, cwd, project, rules) if patch else check_file_tool_specs(args, cwd, project, rules)
         if bad:
-            sys.stderr.write(SPEC_MESSAGE.format(what="`" + bad + "`"))
-            return 2
+            return "specification", SPEC_MESSAGE.format(what="`" + bad + "`")
     mode = guard_tests_mode(project)
     if mode != "off":
         bad = ""
@@ -1305,9 +1293,53 @@ def main() -> int:
             bad = check_shell_tests(command, cwd, project, in_git, tracked, mode) or \
                 check_powershell_tests(changes, command.replace("\\", "/"), project, in_git, tracked, mode)
         if bad:
-            sys.stderr.write(TEST_MESSAGE.format(what="`" + bad + "`" if bad else "this command"))
-            return 2
-    return 0
+            return "test-change-append-only" if mode == "append-only" else "test-change", TEST_MESSAGE.format(what="`" + bad + "`" if bad else "this command")
+    return None
+
+
+def record(rule: str, data: dict) -> None:
+    """One `guard_block` line in .agent-memory/events.jsonl: the rule and the kind of call, not the command or the path.
+    A failure here must not change the block: the time is short, because a hook that times out does not block."""
+    if os.environ.get("AGENT_MEMORY_EVENTS", "1") == "0":
+        return
+    try:
+        import subprocess
+        project = Path(project_root(data))
+        if not (project / ".agent-memory").is_dir():
+            return
+        here = Path(__file__).resolve()  # the project's copy, else the plugin's (Claude Code: parents[3], Antigravity: parents[1])
+        script = ("skills", "long-horizon", "scripts", "memory.py")
+        copies = [project.joinpath(".agents", *script)] + [here.parents[i].joinpath(*script) for i in (1, 3) if len(here.parents) > i]
+        mem = next((c for c in copies if c.is_file()), None)
+        if mem is None:
+            return
+        args = data.get("tool_input") or {}
+        via = "patch" if _extract_patch(str(data.get("tool_name") or "").lower(), args) else \
+            "shell" if data.get("command") or any(args.get(k) for k in ("command", "cmd", "CommandLine")) else "file"
+        env = dict(os.environ)
+        if data.get("session_id") and not env.get("AGENT_SESSION_ID"):
+            env["AGENT_SESSION_ID"] = str(data["session_id"])
+        subprocess.run([sys.executable, str(mem), "event", "--ev", "guard_block", "--field", "rule=" + rule, "--field", "via=" + via],
+                       cwd=str(project), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=5)
+    except Exception:
+        pass
+
+
+def main() -> int:
+    if os.environ.get("AGENT_PACK_UNLOCK") == "1":
+        return 0
+    try:
+        data = json.load(sys.stdin)
+    except Exception:
+        return 0
+    blocked = check(data)
+    if not blocked:
+        return 0
+    sys.stderr.write(blocked[1])
+    sys.stderr.flush()
+    record(blocked[0], data)
+    return 2
 
 
 if __name__ == "__main__":
