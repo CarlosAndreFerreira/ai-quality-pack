@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.11.8 — 2026-12-31
+
+A hook that fails or takes too long no longer lets the agent go on in silence, and the guard leaves a record of what it
+blocks. Run `install.py project . --upgrade --with-guard --with-stop-gate` in each project that uses these hooks: their
+settings changed.
+
+Checked: 257 tests in CI on Linux and Windows (Python 3.9, 3.13 and 3.14) and on macOS (Python 3.13). Not measured with
+an agent, and not run in a live session of an agent.
+
 ### Added
 
 - **The guard leaves a record of each block.** Before, a blocked call left no line in the run log, so nobody could say
@@ -15,8 +24,6 @@
 
 ### Fixed
 
-Run `install.py project . --upgrade --with-guard --with-stop-gate` in each project that uses these hooks.
-
 - **A long gate no longer ends without a result.** The Stop hook had no `timeout`. Claude Code and Codex stop such a hook
   after 600 seconds and let the agent finish, but the gate allows 900 seconds for each command. The installer and the
   plugin now set 21600 seconds, and the gate stops itself before that. `doctor` reports an install with a lower limit.
@@ -29,7 +36,10 @@ Run `install.py project . --upgrade --with-guard --with-stop-gate` in each proje
 - **Test files with an accent in the name are protected.** Git writes such a name in a coded form. The gate and the guard
   did not know the file, so a deleted or skipped test passed, also with `"block_test_changes": true`.
 
-Found by a comparison with the hook rules of the agents, and by our own tests. Not run in a live session of an agent.
+Found by a comparison with the hook rules of the agents, and by our own tests.
+
+Limits: in Codex, a guard that cannot start or is too slow still lets the call go on. We do not know how Claude Code
+before 2.1.295 reads the new option.
 
 ### Changed
 
