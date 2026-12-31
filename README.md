@@ -83,7 +83,7 @@ In `project` mode, `.` is the folder that you are in: go to the repository first
 .agents/skills/            pack skills + pinned upstream skills (.claude/skills → symlink)
 AGENTS.md                  minimal: profile commands, definition of done, memory, rules
 CLAUDE.md                  @AGENTS.md
-.claude/settings.json      SessionStart → memory digest · PostToolUse → formatter · (opt.) Stop → gate
+.claude/settings.json      SessionStart → memory digest · PostToolUse → formatter (new files, and files that follow it already) · (opt.) Stop → gate
 .claude/agents/evaluator.md
 .agent-memory/             tasks.jsonl · features.json · lessons.jsonl · progress.md · gate.json · evals/
                            events.jsonl (run log, local, not committed)

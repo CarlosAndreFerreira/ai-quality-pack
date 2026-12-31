@@ -3,6 +3,8 @@
 # Copyright (c) 2026 Carlos André Ferreira. Part of the AI Quality Pack (https://github.com/CarlosAndreFerreira/ai-quality-pack), MIT License: keep this notice in copies.
 """Claude Code PostToolUse hook: format the edited file with the project's formatter, if installed.
 
+A file that did not follow the formatter in the last commit stays as it is.
+
 Never blocks the agent: always exits 0. Stdlib only, cross-platform.
 """
 import sys
@@ -97,17 +99,6 @@ def edited_files(args: dict, base: str) -> list:
     return out
 
 
-def ruff(path: str) -> None:
-    import shutil
-    # Prefer the project's pinned ruff without syncing the environment on every edit
-    # (`uv run` would otherwise create .venv / rewrite uv.lock); fall back to ruff on PATH.
-    if shutil.which("uv") and run(["uv", "run", "--no-sync", "--quiet", "ruff", "format", path]):
-        run(["uv", "run", "--no-sync", "--quiet", "ruff", "check", "--fix", "--quiet", path])
-    elif shutil.which("ruff"):
-        run(["ruff", "format", path])
-        run(["ruff", "check", "--fix", "--quiet", path])
-
-
 def main():
     try:
         data = json.load(sys.stdin)
@@ -126,21 +117,76 @@ def main():
         format_file(path)
 
 
-def format_file(path: str) -> None:
-    ext = Path(path).suffix.lower()
+def rust_edition(path: str) -> list:
+    """`rustfmt` alone uses the 2015 edition and stops at an `async fn`. The edition is in the nearest Cargo.toml, or in
+    the one of the workspace above it."""
+    import re
+    for folder in Path(path).resolve().parents:
+        try:
+            m = re.search(r'^\s*edition\s*=\s*"(20\d\d)"', (folder / "Cargo.toml").read_text(encoding="utf-8", errors="replace"), re.M)
+        except OSError:
+            continue
+        if m:
+            return ["--edition", m.group(1)]
+    return []
+
+
+def formatter(path: str) -> "tuple":
+    """The formatter of the project for this file, as a command that reads the text on stdin and prints the result, and
+    the folder where it runs. No command: the project has no formatter for this file."""
+    import shutil
+    ext, here = Path(path).suffix.lower(), os.path.dirname(path)
     if ext in (".py", ".pyi"):
-        ruff(path)
+        # Prefer the project's pinned ruff without syncing the environment on every edit
+        # (`uv run` would otherwise create .venv / rewrite uv.lock); fall back to ruff on PATH.
+        uv = ["uv", "run", "--no-sync", "--quiet", "ruff"]
+        if shutil.which("uv") and output(uv + ["--version"], b"", None) is not None:
+            return uv + ["format", "--stdin-filename", path, "-"], None
+        if shutil.which("ruff"):
+            return ["ruff", "format", "--stdin-filename", path, "-"], None
     elif ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css", ".md"):
-        if Path("node_modules/.bin/prettier").exists() or Path("node_modules/.bin/prettier.cmd").exists():
-            run(["npx", "--no-install", "prettier", "--write", "--log-level", "warn", path])
-    elif ext == ".go":
-        import shutil
-        if shutil.which("gofmt"):
-            run(["gofmt", "-w", path])
-    elif ext == ".rs":
-        import shutil
-        if shutil.which("rustfmt"):
-            run(["rustfmt", path])
+        for script in ("bin/prettier.cjs", "bin-prettier.js"):  # not `npx`: on Windows it is a .cmd file, and did not start
+            if Path("node_modules/prettier", script).exists() and shutil.which("node"):
+                return ["node", "node_modules/prettier/" + script, "--log-level", "warn", "--stdin-filepath", path], None
+    elif ext == ".go" and shutil.which("gofmt"):
+        return ["gofmt"], here
+    elif ext == ".rs" and shutil.which("rustfmt"):  # with a file name it also formats the child modules of the file
+        return ["rustfmt", "--emit", "stdout", *rust_edition(path)], here
+    return [], None
+
+
+def output(cmd: list, text: bytes, cwd) -> "bytes | None":
+    import subprocess
+    try:
+        r = subprocess.run(cmd, input=text, capture_output=True, timeout=30, cwd=cwd or None)
+        return r.stdout.replace(b"\r\n", b"\n") if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def followed_the_format(path: str, cmd: list, cwd) -> bool:
+    """Was the file of the last commit formatted already? If not, the project does not use this formatter for it, and the
+    result would be a large change that nobody asked for. A new file, or a folder without git, has no such text."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "show", "HEAD:./" + os.path.basename(path)], cwd=os.path.dirname(path), capture_output=True, timeout=10)
+    except Exception:
+        return True
+    old = r.stdout.replace(b"\r\n", b"\n")
+    return r.returncode != 0 or output(cmd, old, cwd) == old
+
+
+def format_file(path: str) -> None:
+    cmd, cwd = formatter(path)
+    if not cmd or not followed_the_format(path, cmd, cwd):
+        return
+    text = Path(path).read_bytes()
+    plain = text.replace(b"\r\n", b"\n")
+    new = output(cmd, plain, cwd)
+    if new and new != plain:
+        Path(path).write_bytes(new.replace(b"\n", b"\r\n") if b"\r\n" in text else new)
+    if "ruff" in cmd:
+        run(cmd[:cmd.index("ruff") + 1] + ["check", "--fix", "--quiet", path])
 
 
 if __name__ == "__main__":

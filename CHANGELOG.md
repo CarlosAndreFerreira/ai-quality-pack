@@ -9,6 +9,17 @@
   before, it made a new install. `--force` allows both. An install without git from before can still be upgraded.
 - **`doctor` no longer says that the hooks come from the plugin.** It cannot see if Claude Code loads the plugin. When it
   runs from a clone of the pack, in a project without hooks, it now says that no hook is installed there.
+- **The formatter hook leaves a file that did not follow the formatter.** After one edit, it wrote the full file in the
+  format of the tool. We ran the old hook on each of the 88 Rust files of the first project with the pack: it changed 51
+  files. The new hook changed none. It formats a file only when its text in the last commit was formatted, or when the
+  file is new.
+- **The formatter hook and Rust:** it changed the child modules of the edited file also, and it stopped at an `async fn`,
+  because it did not give the edition. **On Windows, Prettier never ran.**
+- **`--upgrade` leaves a hook out that a person removed.** Before, the formatter hook came back.
+- **`--upgrade` on Windows no longer stops in the middle** when its output goes to a file or a pipe. The arrow in one
+  message has no character in cp1252.
+- **The installer and `doctor` say when git ignores the files of the pack.** With `.claude/` in an ignore rule, a commit did
+  not have the hooks, and no message said it.
 
 ## 0.11.8 — 2026-12-31
 

@@ -169,6 +169,10 @@ def cmd_doctor(a: argparse.Namespace) -> None:
                 continue
             if not shutil.which(exe) and not Path(exe).exists():
                 problems.append(f"gate command `{clean(c, 80)}` cannot run: `{exe}` is not installed or not on PATH")
+    ignored = git("check-ignore", SETTINGS.as_posix(), GATE.as_posix()).splitlines()
+    if ignored:
+        notes.append(f"git ignores {', '.join(ignored)}: a commit does not have them, so they work on this computer only "
+                     "(`git add -f` adds them)")
     notes += doctor_context_notes()
     notes += doctor_lsp_notes()
     for p in problems:

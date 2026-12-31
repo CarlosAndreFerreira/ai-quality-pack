@@ -514,13 +514,21 @@ def uninstall_opencode(root: Path, force: bool) -> None:
     remove_if_empty(base / "plugins", base / "agents", base)
 
 
-def merge_settings(path: Path, stop_gate: bool = False) -> None:
+def merge_settings(path: Path, stop_gate: bool = False, old_install: bool = False) -> None:
     ours = {
         "SessionStart": {"hooks": [{"type": "command", "command": hook_command("SessionStart")}]},
         "PostToolUse": {"matcher": "Edit|MultiEdit|Write", "hooks": [{"type": "command", "command": hook_command("PostToolUse")}]},
     }
     if stop_gate:
         ours["Stop"] = {"hooks": [{"type": "command", "command": hook_command("Stop"), "timeout": STOP_TIMEOUT}]}
+    present = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    # an install that has one of the two basic hooks and not the other: a person removed it
+    removed = [e for e in ("SessionStart", "PostToolUse") if old_install and HOOK_SCRIPTS[e][0] not in present] \
+        if any(HOOK_SCRIPTS[e][0] in present for e in HOOK_SCRIPTS) else []
+    for event in removed:
+        log(f"NOTE: the {event} hook of the pack is not in {path}: it stays out. To have it again, add the command "
+            f"`{hook_command(event)}`")
+        del ours[event]
     data = {}
     if path.exists():
         try:
@@ -595,9 +603,10 @@ def install_project(root: Path, a: argparse.Namespace) -> None:
         add_if_absent(PACK / "templates" / "ci" / "agent-issue.yml", root / ".github" / "workflows" / "agent-issue.yml")
         log("NOTE: the issue workflow needs the secret ANTHROPIC_API_KEY and a committed `.agent-memory/gate.json`. "
             "Read the comments at the top of .github/workflows/agent-issue.yml before the first use.")
+    old_install = (root / ".claude" / "hooks" / "format_on_edit.py").exists()
     for hook in ("format_on_edit.py", "gate_on_stop.py"):
         add_or_upgrade(PACK / "templates" / ".claude" / "hooks" / hook, root / ".claude" / "hooks" / hook, a.upgrade)
-    merge_settings(root / ".claude" / "settings.json", a.with_stop_gate)
+    merge_settings(root / ".claude" / "settings.json", a.with_stop_gate, old_install)
     if a.with_guard:
         add_or_upgrade(PACK / "templates" / ".claude" / "hooks" / "guard_pack_files.py", root / ".claude" / "hooks" / "guard_pack_files.py", a.upgrade)
         add_guard(root / ".claude" / "settings.json")
@@ -640,6 +649,23 @@ def install_project(root: Path, a: argparse.Namespace) -> None:
                 "`memory.py gate` fails until you create it with {\"commands\": [...]} and commit it.")
     else:
         log("memory: init .agent-memory/ (+ gate.json from profile)")
+    warn_ignored(root)
+
+
+def warn_ignored(root: Path) -> None:
+    """The files work on this computer, but git leaves them out of the commit, and nobody sees that."""
+    paths = [".claude/settings.json", ".agents/skills/long-horizon/SKILL.md", ".agent-memory/gate.json", "AGENTS.md"]
+    try:
+        r = subprocess.run(["git", "check-ignore", "-v", *paths], cwd=root, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return
+    lines = [line.partition("\t") for line in r.stdout.splitlines()]
+    if lines:
+        log("WARNING: git ignores files of the pack, so a commit does not have them, and the hooks run on this computer only:")
+        for rule, _, path in lines:
+            log(f"  {path} (rule: {rule})")
+        log("  To share them, add them with `git add -f`, or change the rule. For a private install there is nothing to do.")
 
 
 # ---------------------------------------------------------------- CODEOWNERS and sandbox (opt-in)
@@ -997,6 +1023,9 @@ def refuse_wrong_folder(root: Path, upgrade: bool, force: bool) -> None:
 
 def main() -> None:
     global DRY
+    for stream in (sys.stdout, sys.stderr):  # Windows, output to a file or a pipe: cp1252 has no arrow, and the install stopped
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description="Install the AI Quality Pack (Antigravity + Claude Code + any Agent Skills client).")
     ap.add_argument("mode", choices=["project", "global", "uninstall"],
                     help="uninstall removes what the pack installed in DIR (with --global: in your home directory)")
