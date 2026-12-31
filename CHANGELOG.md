@@ -13,8 +13,27 @@
 - **`docs/TRY.md`**: one page for a first try, from the install to the removal. We ran its commands on a small project on
   Windows, without an agent. Two issue forms take a use report and a false alarm of the guard.
 
+### Fixed
+
+Run `install.py project . --upgrade --with-guard --with-stop-gate` in each project that uses these hooks.
+
+- **A long gate no longer ends without a result.** The Stop hook had no `timeout`. Claude Code and Codex stop such a hook
+  after 600 seconds and let the agent finish, but the gate allows 900 seconds for each command. The installer and the
+  plugin now set 21600 seconds, and the gate stops itself before that. `doctor` reports an install with a lower limit.
+- **A guard that fails now blocks.** An error in the guard, or input that it could not read, let the call go on. In Claude
+  Code 2.1.295 or later, a guard that cannot start or is too slow blocks also (`"onFailure": "block"`).
+- **Antigravity and OpenCode: no result from the guard is a block.** Before, it was an "allow".
+- **Git hooks are protected.** The guard blocks a write to `.git/hooks/` and `.git/config`, and a change of
+  `core.hooksPath`. These run code at each commit, and no diff shows them. A tool that writes its own hooks, such as
+  `pre-commit install`, is not blocked.
+- **Test files with an accent in the name are protected.** Git writes such a name in a coded form. The gate and the guard
+  did not know the file, so a deleted or skipped test passed, also with `"block_test_changes": true`.
+
+Found by a comparison with the hook rules of the agents, and by our own tests. Not run in a live session of an agent.
+
 ### Changed
 
+- A change of `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `.mcp.json` makes the review risk of the evidence high.
 - `CONTRIBUTING.md` said that the effect on false "done" was not measured. It is measured, and the pack does not show it.
 
 ## 0.11.7 — 2026-12-30

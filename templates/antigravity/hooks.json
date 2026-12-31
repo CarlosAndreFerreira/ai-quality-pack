@@ -41,7 +41,7 @@
       {
         "type": "command",
         "command": "python3 hooks/aqp_agy_hook.py stop",
-        "timeout": 1800
+        "timeout": 21600
       }
     ]
   }

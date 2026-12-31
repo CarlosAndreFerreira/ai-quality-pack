@@ -230,8 +230,11 @@ def append_line(path: Path, obj: dict) -> None:
 
 
 def git(*args: str) -> str:
+    """The output of a git command. quotepath: without it git writes a path with an accent as `"test_a\\303\\247..."`, and
+    a check that looks for the name of the file does not find it."""
     try:
-        return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10).stdout.strip()
+        return subprocess.run(["git", "-c", "core.quotepath=off", *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=10).stdout.strip()
     except Exception:
         return ""
 

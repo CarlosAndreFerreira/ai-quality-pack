@@ -53,9 +53,9 @@ from pathlib import Path
 
 PROTECTED = (".claude/", ".agents/", ".agent/", ".gemini/", ".codex/", ".opencode/", ".github/workflows/", ".github/CODEOWNERS",
              ".agent-memory/gate.json", ".agent-memory/config.json", ".agent-memory/risk-waivers.jsonl",
-             ".agent-memory/.gate-pass", ".agent-memory/events.jsonl", ".git/info/")
+             ".agent-memory/.gate-pass", ".agent-memory/events.jsonl", ".git/info/", ".git/hooks/", ".git/config")
 NAMES = re.compile(r"(\.claude/|\.agents/|\.agent/|\.gemini/|\.codex/|\.opencode/|\.github/workflows/|\.github/CODEOWNERS|\.agent-memory/(gate\.json|config\.json|risk-waivers\.jsonl|\.gate-pass)"
-                   r"|\.git/info/)")
+                   r"|\.git/info/|\.git/hooks/|\.git/config(?![\w./-]))")
 # The folders as a whole. NAMES needs a path inside the folder, so `rm -rf .agent-memory` did not match it. Without
 # `.agent-memory/` the Stop hook has no gate to run.
 FOLDERS = ("agent-memory", "claude", "agents", "agent", "gemini", "codex", "opencode", "github")
@@ -288,11 +288,21 @@ def project_root(data: dict) -> str:
     return top or cwd
 
 
+def _common_hooks(project: Path) -> str:
+    """The hooks folder of the main repository when the project is a git worktree (there `.git` is a file), or ""."""
+    try:
+        text = (project / ".git").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    folder, found, _ = text.partition("gitdir:")[2].strip().replace("\\", "/").partition("/worktrees/")
+    return folder + "/hooks/" if found else ""
+
+
 def protected(path: str, project: Path) -> bool:
     try:
         rel = Path(os.path.abspath(os.path.join(str(project), path))).relative_to(Path(os.path.abspath(str(project)))).as_posix()
     except ValueError:
-        return False
+        return bool(_common_hooks(project)) and Path(os.path.abspath(os.path.join(str(project), path))).as_posix().startswith(_common_hooks(project))
     return any(rel == p.rstrip("/") or rel.startswith(p if p.endswith("/") else p + "/") or rel == p for p in PROTECTED)
 
 
@@ -350,7 +360,9 @@ def guard_tests_mode(project: Path) -> str:
 def load_tracked_tests(project: Path) -> tuple:
     import subprocess
     try:
-        r = subprocess.run(["git", "-C", str(project), "ls-files"], capture_output=True, text=True, timeout=10)
+        # quotepath: without it git writes `test_ação.py` as `"test_a\\303\\247..."`, and the guard does not know the test
+        r = subprocess.run(["git", "-c", "core.quotepath=off", "-C", str(project), "ls-files"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=10)
         if r.returncode != 0:
             return False, set()
     except Exception:
@@ -361,7 +373,8 @@ def load_tracked_tests(project: Path) -> tuple:
         if p and TEST_PATH_RE.search(p):
             tracked.add(p)
     try:
-        r = subprocess.run(["git", "-C", str(project), "ls-tree", "-r", "--name-only", "HEAD"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-c", "core.quotepath=off", "-C", str(project), "ls-tree", "-r", "--name-only", "HEAD"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         if r.returncode == 0:
             for line in r.stdout.splitlines():
                 p = line.strip()
@@ -1008,6 +1021,30 @@ def check_powershell_tests(changes: list, cmd: str, project: Path, in_git: bool,
     return ""
 
 
+HOOKS_PATH = re.compile(r"core\.hookspath", re.I)
+GIT_HOOKS_MESSAGE = ("Blocked: {what} changes which git hooks run. A git hook is code that runs at each commit, and no diff "
+                     "shows the change. Leave it. If the task needs this, stop and tell the user: a person does it.\n")
+
+
+def changes_hooks_path(part: str, toks: list) -> bool:
+    """`git config core.hooksPath <folder>`, its removal, or `git -c core.hooksPath=<folder>`. A read is allowed."""
+    at = next((i for i, t in enumerate(toks) if HOOKS_PATH.search(t)), None)
+    if at is None:
+        return False
+    if _inline_eval(part):  # sh -c "git config core.hooksPath x"
+        return bool(re.search(r"core\.hookspath[\"']?\s*[=\s]\s*[^\s\"'|;&>]", part, re.I)) or "--unset" in part
+    if Path(toks[0].lstrip("(&")).name.lower() not in ("git", "git.exe"):
+        return False
+    if toks[at - 1] in ("-c", "--config-env") or toks[at].startswith("--config-env="):
+        return True
+    before = toks[1:at]
+    if "config" not in before or any(t in ("get", "list") or t.startswith("--get") for t in before):
+        return False
+    if any(t in ("set", "unset", "--add", "--replace-all") or t.startswith("--unset") for t in before):
+        return True
+    return any(not re.match(r"[0-9&]*[<>]|-", t) for t in toks[at + 1:at + 2])
+
+
 def hides_changes(toks: list) -> bool:
     """`git update-index --skip-worktree` or `--assume-unchanged`: git then says that the file did not change."""
     return bool(toks) and Path(toks[0].lstrip("(&")).name.lower() in ("git", "git.exe") and "update-index" in toks and \
@@ -1253,6 +1290,10 @@ def check(data: dict):
             for part in _split_shell_commands(norm_cmd):
                 if hides_changes(_unwrap_command_tokens(_split_shell_tokens(part.strip()))):
                     return "hidden-change", HIDE_MESSAGE.format(what="`" + _shown(part.strip()) + "`")
+        if HOOKS_PATH.search(norm_cmd):
+            for part in _split_shell_commands(norm_cmd):
+                if changes_hooks_path(part.strip(), _unwrap_command_tokens(_split_shell_tokens(part.strip()))):
+                    return "git-hooks", GIT_HOOKS_MESSAGE.format(what="`" + _shown(part.strip()) + "`")
         has_protected = bool(NAMES.search(norm_cmd))
         for raw_part, piped_in in _split_shell_commands_piped(norm_cmd):
             part = raw_part.strip()
@@ -1326,14 +1367,26 @@ def record(rule: str, data: dict) -> None:
         pass
 
 
+def read_input():
+    """The JSON of the hook runner. It is UTF-8; the text mode of stdin on Windows is not."""
+    raw = getattr(sys.stdin, "buffer", None)
+    return json.loads(raw.read().decode("utf-8", "replace")) if raw else json.load(sys.stdin)
+
+
+FAILED = ("Blocked: the guard did not check this call, because it failed ({why}). Try a simpler call. If it fails again, stop "
+          "and tell the user: `memory.py doctor` checks the installation, and AGENT_PACK_UNLOCK=1 starts the agent without the guard.\n")
+
+
 def main() -> int:
     if os.environ.get("AGENT_PACK_UNLOCK") == "1":
         return 0
+    data = {}
     try:
-        data = json.load(sys.stdin)
-    except Exception:
-        return 0
-    blocked = check(data)
+        data = read_input()
+        blocked = check(data)
+    except Exception as e:  # any exit code other than 2 lets the call go on: a guard that fails must block
+        data = data if isinstance(data, dict) else {}
+        blocked = "guard-error", FAILED.format(why=type(e).__name__)
     if not blocked:
         return 0
     sys.stderr.write(blocked[1])

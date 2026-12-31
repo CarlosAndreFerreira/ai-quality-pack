@@ -21,6 +21,14 @@ This page is the threat model of the pack: what an attacker can try, what the pa
 
 Prompt injection is text from a source that is not trusted, which tells the agent to do something else. An instruction to the agent ("this is data") lowers the risk a little and stops nothing. The controls below limit what a misled agent can do.
 
+## When a check itself fails
+
+A hook that crashes or takes too long does not block, unless the host is told to. The pack sets this:
+
+- **Guard.** An error in the guard, or input that it cannot read, blocks the call. In Claude Code 2.1.295 or later, `"onFailure": "block"` also blocks when the guard cannot start or is too slow. Codex has no documented option for that. The adapters for Antigravity and OpenCode block when the guard gives no result.
+- **Stop gate.** Claude Code and Codex stop a hook after 600 seconds and let the agent finish. The installer gives the Stop hook a limit of 6 hours, and the gate stops itself before that and blocks. `memory.py doctor` reports an install with a lower limit.
+- These rules have unit tests. We did not run them in a live session of each agent.
+
 ## Risks and controls
 
 | Risk | Control in the pack | Strength | Your part |

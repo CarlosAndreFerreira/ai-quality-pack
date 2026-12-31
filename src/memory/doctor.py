@@ -69,6 +69,30 @@ def doctor_lsp_notes() -> List[str]:
             f"plugin(s) ({', '.join(plugins)}) for live compiler/type diagnostics"]
 
 
+HOST_HOOK_TIMEOUT = 600  # Claude Code: the limit of a command hook without `timeout`
+
+
+def hook_limits(hooks: dict, gate_cfg: dict) -> List[str]:
+    """Hooks that the host ends too early, or that let a call go on when they fail."""
+    def ours(event: str, script: str) -> List[dict]:
+        return [h for e in hooks.get(event) or [] if isinstance(e, dict) for h in e.get("hooks") or []
+                if isinstance(h, dict) and script in str(h.get("command"))]
+    out = []
+    try:
+        budget = min(int(gate_cfg.get("timeout", 900)) * max(1, len(gate_cfg.get("commands") or [])) + 60, 21000)
+    except (TypeError, ValueError, AttributeError):
+        budget = 0
+    for h in ours("Stop", "gate_on_stop.py"):
+        limit = h.get("timeout", HOST_HOOK_TIMEOUT)
+        if isinstance(limit, (int, float)) and limit < budget:
+            out.append(f"the Stop hook has a limit of {limit} s and the gate can take {budget} s: after the limit the agent "
+                       "finishes with no gate result. Run the pack installer again, or raise `timeout` of the hook")
+    if any(h.get("onFailure") != "block" for h in ours("PreToolUse", "guard_pack_files.py")):
+        out.append("the guard hook has no `\"onFailure\": \"block\"`: a guard that cannot start lets the call go on. "
+                   "Run the pack installer again with --with-guard")
+    return out
+
+
 def cmd_doctor(a: argparse.Namespace) -> None:
     """Check that the pack can do its work in this repository. Exit 1 when something will not work."""
     import shlex
@@ -99,6 +123,11 @@ def cmd_doctor(a: argparse.Namespace) -> None:
         except ValueError:
             hooks = {}
             problems.append(f"{SETTINGS.as_posix()} is not valid JSON")
+        try:
+            limits_cfg = json.loads(GATE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            limits_cfg = {}
+        problems += hook_limits(hooks, limits_cfg)
         if "gate_on_stop.py" in json.dumps(hooks.get("Stop", [])):
             notes.append("hooks do not run in `claude -p --bare`: in unattended runs use `memory.py gated-run`, and in CI run `memory.py gate` as its own step")
         else:

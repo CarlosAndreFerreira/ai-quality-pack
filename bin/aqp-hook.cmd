@@ -1,6 +1,10 @@
 @echo off
 setlocal
 set "ROOT=%~dp0.."
+rem The guard blocks each call when this script fails (no Python, or an old one). A project that does not use the pack must not notice that.
+set "PROJECT=%CLAUDE_PROJECT_DIR%"
+if not defined PROJECT set "PROJECT=."
+if "%~1"=="guard" if not exist "%PROJECT%\.agent-memory\" exit /b 0
 rem A name on PATH is not sufficient: on Windows, python3 or python can be the Microsoft Store alias.
 call python3 -c "import sys" >nul 2>nul
 if not errorlevel 1 goto :use_python3

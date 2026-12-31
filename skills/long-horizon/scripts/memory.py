@@ -284,8 +284,11 @@ def append_line(path: Path, obj: dict) -> None:
 
 
 def git(*args: str) -> str:
+    """The output of a git command. quotepath: without it git writes a path with an accent as `"test_a\\303\\247..."`, and
+    a check that looks for the name of the file does not find it."""
     try:
-        return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10).stdout.strip()
+        return subprocess.run(["git", "-c", "core.quotepath=off", *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=10).stdout.strip()
     except Exception:
         return ""
 
@@ -1001,6 +1004,7 @@ def changed_repo_files(ref: str) -> List[str]:
 # Paths that make a change risky to merge without a careful review. A heuristic: it sorts review effort, it proves nothing.
 RISK_PATHS = (
     (re.compile(r"(^|/)(\.github/workflows/|\.claude/|\.agents/)|(^|/)\.agent-memory/gate\.json$"), "it changes CI, the hooks or the gate"),
+    (re.compile(r"(^|/)((AGENTS|CLAUDE|GEMINI)\.md|\.mcp\.json)$"), "it changes the instructions or the tools of the agent"),
     (re.compile(r"(^|/)migrations?/|\.sql$"), "it changes a database migration or SQL"),
     (re.compile(r"(^|/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[\w.-]*\.txt|pyproject\.toml|uv\.lock|"
                 r"poetry\.lock|go\.(mod|sum)|Cargo\.(toml|lock)|Gemfile(\.lock)?|pom\.xml|build\.gradle(\.kts)?)$"),
@@ -4147,6 +4151,30 @@ def doctor_lsp_notes() -> List[str]:
             f"plugin(s) ({', '.join(plugins)}) for live compiler/type diagnostics"]
 
 
+HOST_HOOK_TIMEOUT = 600  # Claude Code: the limit of a command hook without `timeout`
+
+
+def hook_limits(hooks: dict, gate_cfg: dict) -> List[str]:
+    """Hooks that the host ends too early, or that let a call go on when they fail."""
+    def ours(event: str, script: str) -> List[dict]:
+        return [h for e in hooks.get(event) or [] if isinstance(e, dict) for h in e.get("hooks") or []
+                if isinstance(h, dict) and script in str(h.get("command"))]
+    out = []
+    try:
+        budget = min(int(gate_cfg.get("timeout", 900)) * max(1, len(gate_cfg.get("commands") or [])) + 60, 21000)
+    except (TypeError, ValueError, AttributeError):
+        budget = 0
+    for h in ours("Stop", "gate_on_stop.py"):
+        limit = h.get("timeout", HOST_HOOK_TIMEOUT)
+        if isinstance(limit, (int, float)) and limit < budget:
+            out.append(f"the Stop hook has a limit of {limit} s and the gate can take {budget} s: after the limit the agent "
+                       "finishes with no gate result. Run the pack installer again, or raise `timeout` of the hook")
+    if any(h.get("onFailure") != "block" for h in ours("PreToolUse", "guard_pack_files.py")):
+        out.append("the guard hook has no `\"onFailure\": \"block\"`: a guard that cannot start lets the call go on. "
+                   "Run the pack installer again with --with-guard")
+    return out
+
+
 def cmd_doctor(a: argparse.Namespace) -> None:
     """Check that the pack can do its work in this repository. Exit 1 when something will not work."""
     import shlex
@@ -4177,6 +4205,11 @@ def cmd_doctor(a: argparse.Namespace) -> None:
         except ValueError:
             hooks = {}
             problems.append(f"{SETTINGS.as_posix()} is not valid JSON")
+        try:
+            limits_cfg = json.loads(GATE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            limits_cfg = {}
+        problems += hook_limits(hooks, limits_cfg)
         if "gate_on_stop.py" in json.dumps(hooks.get("Stop", [])):
             notes.append("hooks do not run in `claude -p --bare`: in unattended runs use `memory.py gated-run`, and in CI run `memory.py gate` as its own step")
         else:
@@ -4850,7 +4883,7 @@ def cmd_task(a: argparse.Namespace) -> None:
 
 # ---------------------------------------------------------------- guard blocks
 # The names that the guard hook writes. A report shows any other name as `other`: a name can come from a project.
-GUARD_RULES = ("pack-file", "pack-folder", "hidden-change", "specification", "test-change", "test-change-append-only")
+GUARD_RULES = ("pack-file", "pack-folder", "hidden-change", "git-hooks", "guard-error", "specification", "test-change", "test-change-append-only")
 GUARD_VIA = ("shell", "file", "patch")
 GUARD_VERDICTS = ("false-alarm", "correct")
 

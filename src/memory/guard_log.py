@@ -13,7 +13,7 @@ from .runlog import log_event, read_jsonl
 
 # ---------------------------------------------------------------- guard blocks
 # The names that the guard hook writes. A report shows any other name as `other`: a name can come from a project.
-GUARD_RULES = ("pack-file", "pack-folder", "hidden-change", "specification", "test-change", "test-change-append-only")
+GUARD_RULES = ("pack-file", "pack-folder", "hidden-change", "git-hooks", "guard-error", "specification", "test-change", "test-change-append-only")
 GUARD_VIA = ("shell", "file", "patch")
 GUARD_VERDICTS = ("false-alarm", "correct")
 

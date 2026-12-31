@@ -347,6 +347,11 @@ def handle_start(data: dict, project: str, scripts: dict, env: dict) -> int:
     return emit({})
 
 
+GUARD_FAILED = ("Blocked: the guard of the AI Quality Pack did not run, so it did not check this call. Try again one time. "
+                "If it fails again, stop and tell the user: `memory.py doctor` shows the cause, and `\"guard\": false` in "
+                ".agent-memory/config.json turns the guard off.")
+
+
 def handle_guard(data: dict, project: str, cwd: str, scripts: dict, env: dict) -> int:
     if not guard_enabled(Path(project)):
         return emit({"decision": "allow"})
@@ -355,10 +360,12 @@ def handle_guard(data: dict, project: str, cwd: str, scripts: dict, env: dict) -
         return emit({"decision": "allow"})
     tool_name, tool_input = map_tool_call(tool_call)
     payload = {"tool_name": tool_name, "tool_input": tool_input, "cwd": cwd}
-    r = run_script(scripts["guard_pack_files.py"], [], payload, env, project, timeout=15)
+    r = run_script(scripts["guard_pack_files.py"], [], payload, env, project, timeout=10)  # below the 15 s of hooks.json
     if r is not None and r.returncode == 2:
         reason = (r.stderr or r.stdout).strip() or "Blocked by AI Quality Pack guard."
         return emit({"decision": "deny", "reason": reason})
+    if r is None or r.returncode != 0:  # it crashed, was too slow or is missing: it did not check this call
+        return emit({"decision": "deny", "reason": GUARD_FAILED})
     return emit({"decision": "allow"})
 
 
@@ -381,7 +388,7 @@ def handle_format(data: dict, project: str, cwd: str, scripts: dict, env: dict) 
 def stop_budget(project: Path) -> int:
     try:
         cfg = json.loads((project / ".agent-memory" / "gate.json").read_text(encoding="utf-8"))
-        return int(cfg.get("timeout", 900)) * max(1, len(cfg.get("commands", []))) + 60
+        return min(int(cfg.get("timeout", 900)) * max(1, len(cfg.get("commands", []))) + 60, 21000)
     except Exception:
         return 1800
 
@@ -398,7 +405,7 @@ def handle_stop(data: dict, project: str, cwd: str, scripts: dict, env: dict) ->
         "stop_hook_active": stop_active,
         "cwd": cwd,
     }
-    r = run_script(scripts["gate_on_stop.py"], [], payload, env, project, timeout=stop_budget(Path(project)))
+    r = run_script(scripts["gate_on_stop.py"], [], payload, env, project, timeout=stop_budget(Path(project)) + 300)  # above the limit of the hook itself: its own timeout must block
     if r is not None and r.returncode == 2:
         reason = (r.stderr or r.stdout).strip()
         if reason:
@@ -413,16 +420,21 @@ def main() -> int:
     if event not in ("start", "guard", "format", "stop"):
         sys.stderr.write("aqp_agy_hook.py: usage: aqp_agy_hook.py start|guard|format|stop\n")
         return 1
+    uses_pack = False
     try:
-        raw = json.load(sys.stdin)
+        try:
+            raw = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+        except ValueError:
+            raw = None
+            if event != "guard":
+                return emit({})
         data = raw if isinstance(raw, dict) else {}
-    except Exception:
-        return emit({"decision": "allow"} if event == "guard" else {})
-
-    try:
         project = project_root(data)
-        if not (Path(project) / ".agent-memory").is_dir():
+        uses_pack = (Path(project) / ".agent-memory").is_dir()
+        if not uses_pack:
             return emit({"decision": "allow"} if event == "guard" else {})
+        if event == "guard" and not data:
+            return emit({"decision": "deny", "reason": GUARD_FAILED})
         cwd = first_str(data, ("cwd",)) or project
         scripts = resolve_scripts(Path(project))
         env = dict(os.environ)
@@ -436,7 +448,9 @@ def main() -> int:
             return handle_format(data, project, cwd, scripts, env)
         return handle_stop(data, project, cwd, scripts, env)
     except Exception:
-        return emit({"decision": "allow"} if event == "guard" else {})
+        if event == "guard":
+            return emit({"decision": "deny", "reason": GUARD_FAILED} if uses_pack else {"decision": "allow"})
+        return emit({})
 
 
 if __name__ == "__main__":

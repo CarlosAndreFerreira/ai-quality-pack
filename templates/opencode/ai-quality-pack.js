@@ -76,6 +76,7 @@ export default {
         const r = await run(root, `${HOOKS}/guard_pack_files.py`, [],
           { tool_name: event.tool, tool_input: event.input ?? {}, cwd: root }, 15000)
         if (r.code === 2) throw new Error(r.stderr.trim() || "Blocked: this file checks the agent's work.")
+        if (r.code !== 0) throw new Error("Blocked: the guard of the AI Quality Pack did not run, so it did not check this call. Tell the user: `memory.py doctor` shows the cause.")
       })
     }
 
@@ -97,7 +98,7 @@ export default {
           const id = event.data?.sessionID ?? event.durable?.aggregateID ?? event.sessionID
           if (!id || PACK_SUBAGENTS.has(agents.get(id))) continue // a subagent of the pack does not get the gate
           const r = await run(root, `${HOOKS}/gate_on_stop.py`, [],
-            { session_id: id, stop_hook_active: nudged.has(id), cwd: root }, 3 * 60 * 60 * 1000)
+            { session_id: id, stop_hook_active: nudged.has(id), cwd: root }, 6 * 60 * 60 * 1000)
           if (r.code === 2 && !nudged.has(id)) {
             nudged.add(id)
             await ctx.session.prompt({ sessionID: id, text: r.stderr.trim() })

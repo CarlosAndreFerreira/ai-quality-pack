@@ -17,7 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/aqp-hook guard"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/aqp-hook guard",
+            "onFailure": "block"
           }
         ]
       }
@@ -38,7 +39,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/aqp-hook stop"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/aqp-hook stop",
+            "timeout": 21600
           }
         ]
       }

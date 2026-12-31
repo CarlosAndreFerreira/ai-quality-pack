@@ -91,6 +91,11 @@ HOOK_SCRIPTS = {
 }
 
 
+# Claude Code and Codex stop a hook after 600 seconds, and the agent then finishes with no gate result. The gate hook has
+# its own limit (`timeout` of gate.json for each command), so the limit of the host must be above it.
+STOP_TIMEOUT = 21600
+
+
 def hook_command(event: str) -> str:
     script, *args = HOOK_SCRIPTS[event]
     return " ".join([PY, f'"$CLAUDE_PROJECT_DIR"/{script}', *args])
@@ -374,6 +379,8 @@ CODEX_HOOKS = {
 def codex_entry(event: str, py: str = PY) -> dict:
     matcher, script, *args = CODEX_HOOKS[event]
     hook = {"type": "command", "command": " ".join([py, f'"$(git rev-parse --show-toplevel)"/{script}', *args])}
+    if event == "Stop":
+        hook["timeout"] = STOP_TIMEOUT
     return {"matcher": matcher, "hooks": [hook]} if matcher else {"hooks": [hook]}
 
 
@@ -404,9 +411,13 @@ def install_codex(root: Path, stop_gate: bool, guard: bool) -> None:
         if not isinstance(existing, list):
             log(f"WARN: {path} has an unexpected shape; not modified")
             return
-        if not any(h.get("command") == entry["hooks"][0]["command"] for e in existing if isinstance(e, dict) for h in e.get("hooks", [])):
+        have = [h for e in existing if isinstance(e, dict) for h in e.get("hooks", []) if h.get("command") == entry["hooks"][0]["command"]]
+        if not have:
             existing.append(entry)
             changed = True
+        for h in have if event == "Stop" else []:
+            changed = changed or "timeout" not in h
+            h.setdefault("timeout", STOP_TIMEOUT)
     if not changed:
         log(f"ok (hooks present): {path}")
         return
@@ -509,7 +520,7 @@ def merge_settings(path: Path, stop_gate: bool = False) -> None:
         "PostToolUse": {"matcher": "Edit|MultiEdit|Write", "hooks": [{"type": "command", "command": hook_command("PostToolUse")}]},
     }
     if stop_gate:
-        ours["Stop"] = {"hooks": [{"type": "command", "command": hook_command("Stop")}]}
+        ours["Stop"] = {"hooks": [{"type": "command", "command": hook_command("Stop"), "timeout": STOP_TIMEOUT}]}
     data = {}
     if path.exists():
         try:
@@ -528,6 +539,9 @@ def merge_settings(path: Path, stop_gate: bool = False) -> None:
             for h in e.get("hooks", []) if isinstance(e, dict) else []:
                 if isinstance(h, dict) and h.get("command") in legacy_hook_commands(event):
                     h["command"] = hook_command(event)
+                    changed = True
+                if event == "Stop" and isinstance(h, dict) and h.get("command") == hook_command(event) and "timeout" not in h:
+                    h["timeout"] = STOP_TIMEOUT  # an install before 0.11.8; a value that a person wrote stays
                     changed = True
     for event, entry in ours.items():
         cmd = entry["hooks"][0]["command"]
@@ -701,8 +715,11 @@ def add_guard(path: Path) -> None:
     for e in ours:
         if e.get("matcher") == OLD_GUARD_MATCHER:
             e["matcher"] = GUARD_MATCHER
-    if not ours:
-        existing.append({"matcher": GUARD_MATCHER, "hooks": [{"type": "command", "command": cmd}]})
+        for h in e["hooks"]:
+            if h.get("command") == cmd:
+                h.setdefault("onFailure", "block")
+    if not ours:  # onFailure: a guard that crashes or times out blocks the call (Claude Code 2.1.295 or later)
+        existing.append({"matcher": GUARD_MATCHER, "hooks": [{"type": "command", "command": cmd, "onFailure": "block"}]})
     log(f"{'merged' if path.exists() else 'added'}: {path} (the agent may not change .claude/, .agents/, CI workflows, CODEOWNERS and the gate file)")
     log("NOTE: this stops an agent that edits its checks by habit or because a file told it to. It is not a security "
         "boundary: the checks that count run in CI. A person who must change these files starts the agent with AGENT_PACK_UNLOCK=1.")

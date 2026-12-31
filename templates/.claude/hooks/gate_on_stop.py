@@ -87,6 +87,7 @@ CONFLICT_EXIT = ("If a check and the request are in conflict (the request needs 
                  "which check conflicts with which part of the request. That is a correct end of the task.")
 CHAIN = Path(".agent-memory/.stop-chain")  # how many times this chain of stops was blocked (require_evaluator only)
 MAX_CHAIN = 3
+MAX_BUDGET = 21000  # below the 21600 seconds that the installer gives this hook: a hook that the host stops does not block
 ENDED = {"completed", "complete", "done", "failed", "error", "killed", "stopped", "cancelled", "canceled"}
 MEM = Path(".agents/skills/long-horizon/scripts/memory.py")
 
@@ -209,9 +210,15 @@ def evaluator_missing(env: dict, required: bool) -> str:
     return (r.stdout + r.stderr)[-2000:].rstrip("\n") + "\n" if r is not None and r.returncode == 4 else ""
 
 
+def read_input():
+    """The JSON of the hook runner. It is UTF-8; the text mode of stdin on Windows is not."""
+    raw = getattr(sys.stdin, "buffer", None)
+    return json.loads(raw.read().decode("utf-8", "replace")) if raw else json.load(sys.stdin)
+
+
 def main() -> int:
     try:
-        data = json.load(sys.stdin)
+        data = read_input()
     except Exception:
         data = {}
     project = project_root(data if isinstance(data, dict) else {})
@@ -253,6 +260,7 @@ def main() -> int:
         budget = int(cfg.get("timeout", 900)) * max(1, len(cfg.get("commands", []))) + 60
     except Exception:
         budget = 1800
+    budget = min(budget, MAX_BUDGET)
     try:
         r = subprocess.run([sys.executable, str(MEM), "gate"], capture_output=True, text=True, timeout=budget, env=env)
     except subprocess.TimeoutExpired:

@@ -6,6 +6,8 @@ case "$1" in
   start|format|guard|stop) ;;
   *) echo "aqp-hook: unknown hook '$1' (use start, format, guard or stop)" >&2; exit 1 ;;
 esac
+# The guard blocks each call when this script fails (no Python, or an old one). A project that does not use the pack must not notice that.
+if [ "$1" = guard ] && [ ! -d "${CLAUDE_PROJECT_DIR:-.}/.agent-memory" ]; then exit 0; fi
 # A name on PATH is not sufficient: on Windows, `python3` can be the Microsoft Store alias, which is found and does not run.
 for py in python3 python; do
   if command -v "$py" >/dev/null 2>&1 && "$py" -c "import sys" >/dev/null 2>&1; then

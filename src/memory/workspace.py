@@ -304,6 +304,7 @@ def changed_repo_files(ref: str) -> List[str]:
 # Paths that make a change risky to merge without a careful review. A heuristic: it sorts review effort, it proves nothing.
 RISK_PATHS = (
     (re.compile(r"(^|/)(\.github/workflows/|\.claude/|\.agents/)|(^|/)\.agent-memory/gate\.json$"), "it changes CI, the hooks or the gate"),
+    (re.compile(r"(^|/)((AGENTS|CLAUDE|GEMINI)\.md|\.mcp\.json)$"), "it changes the instructions or the tools of the agent"),
     (re.compile(r"(^|/)migrations?/|\.sql$"), "it changes a database migration or SQL"),
     (re.compile(r"(^|/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[\w.-]*\.txt|pyproject\.toml|uv\.lock|"
                 r"poetry\.lock|go\.(mod|sum)|Cargo\.(toml|lock)|Gemfile(\.lock)?|pom\.xml|build\.gradle(\.kts)?)$"),

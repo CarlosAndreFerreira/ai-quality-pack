@@ -52,7 +52,8 @@ python3 .agents/skills/long-horizon/scripts/memory.py guard mark --id <id> --as 
 python3 .agents/skills/long-horizon/scripts/memory.py guard report                            # text to send; --json for data
 ```
 
-- The rules are `pack-file`, `pack-folder`, `hidden-change`, `specification`, `test-change` and `test-change-append-only`.
+- The rules are `pack-file`, `pack-folder`, `hidden-change`, `git-hooks`, `specification`, `test-change` and `test-change-append-only`.
+- `guard-error` is a call that the guard blocked because the guard itself failed. Tell us about it: it is a defect.
 - A person judges a block, in a terminal. The agent that was blocked does not decide if the block was right. As with the other checks for a person, a script can go around this.
 - `guard report` has counts only: no path, command, project name, person or session id. Nothing is sent. Read the text, then send it yourself if you want to.
 - The report shows how many blocks nobody judged. Do not read the number of false alarms without that number.

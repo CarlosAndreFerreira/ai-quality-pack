@@ -16,6 +16,8 @@ body:
         - pack-file
         - pack-folder
         - hidden-change
+        - git-hooks
+        - guard-error
         - specification
         - test-change
         - test-change-append-only
