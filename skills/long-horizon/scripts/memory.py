@@ -2019,13 +2019,24 @@ PROOF_BYPASS = {
     ".lean": re.compile(r"\b(sorry|admit|native_decide)\b|@\[\s*implemented_by\b|^\s*axiom\b"),
     ".v": re.compile(r"\bAdmitted\s*\.|\badmit\b|^\s*Axiom\b"),
     ".thy": re.compile(r"\b(sorry|oops)\b"),
+    ".ts": re.compile(r"^\s*(assume|havoc|autohavoc|skip|extern)\b"),
+    ".go": re.compile(r"(?<![\w.])(assume|inhale|trusted|axiom)\b|\bdecreases[\s(]*_(?!\w)"),
 }
-# The clauses of a contract that sit in the same file as the code (Dafny, Verus). A loop invariant and a `decreases`
-# are a part of the proof, not of the specification: the agent changes them as it works.
+PROOF_BYPASS[".gobra"] = PROOF_BYPASS[".go"]
+# The clauses of a contract that sit in the same file as the code (Dafny, Verus, LemmaScript, Gobra). A loop invariant
+# and a `decreases` are a part of the proof, not of the specification: the agent changes them as it works.
 CONTRACT_RE = {".dfy": re.compile(r"^\s*(requires|ensures|reads|modifies)\b"),
-               ".rs": re.compile(r"^\s*(requires|ensures)\b|\bspec\s+fn\b")}
-LINE_COMMENT = {".dfy": "//", ".rs": "//", ".lean": "--"}
-VACUOUS_REQUIRES = re.compile(r"\s*requires\s*\(?\s*false\b")
+               ".rs": re.compile(r"^\s*(requires|ensures)\b|\bspec\s+fn\b"),
+               ".ts": re.compile(r"^\s*(requires|ensures|contract|verify)\b"),  # no `verify`: not in the proof
+               ".go": re.compile(r"(^|;)\s*(requires|ensures|preserves)\b")}
+CONTRACT_RE[".gobra"] = CONTRACT_RE[".go"]
+LINE_COMMENT = {".dfy": "//", ".rs": "//", ".lean": "--", ".go": "//", ".gobra": "//"}
+VACUOUS_REQUIRES = re.compile(r"(^|;)\s*(requires|preserves)\s*\(?\s*false\b")
+# LemmaScript and Gobra write the contract in comments of ordinary TypeScript and Go files. Only the text of these
+# comments counts there: a function with the name `assume` is not an escape.
+ANNOTATED = (".ts", ".go")
+TS_ANNOTATION = re.compile(r"\s*//@(.*)")
+GO_TOKEN = re.compile(r"`[^`]*`|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
 
 
 def code_part(line: str, ext: str) -> str:
@@ -2037,6 +2048,79 @@ def code_part(line: str, ext: str) -> str:
     return s.split(mark, 1)[0] if mark else s
 
 
+def proof_ext(path: str) -> str:
+    """The extension that selects the patterns: each TypeScript extension is `.ts`."""
+    ext = os.path.splitext(path)[1].lower()
+    return ".ts" if ext in (".tsx", ".mts", ".cts") else ext
+
+
+def annotation_lines(text: str, ext: str) -> list:
+    """For each line of a TypeScript or Go file: the text of its annotation with single spaces, or "". LemmaScript reads
+    a full line `//@ ...`. Gobra reads `//@`, `// @` and `/*@ ... @*/`, also over more lines and after code."""
+    if ext == ".ts":
+        found = (TS_ANNOTATION.match(line) for line in text.split("\n"))
+        return [" ".join(m.group(1).split()) if m else "" for m in found]
+    out = [""] * (text.count("\n") + 1)
+    if "@" not in text:
+        return out
+    at, pos = 0, 0
+    for m in GO_TOKEN.finditer(text):  # a string is a token too, so that a marker in a string is not an annotation
+        at, pos = at + text.count("\n", pos, m.start()), m.start()
+        opened = re.match(r"/[/*]\s?@", m.group())
+        # Gobra does not read a block that ends with a plain `*/`: then the contract is an ordinary comment
+        if opened and (m.group()[1] == "/" or re.search(r"@\s?\*/$", m.group()[opened.end():])):
+            blank = "\n" * opened.group().count("\n")
+            body = blank + re.sub(r"@\s?\*/$", "", m.group()[opened.end():])
+            for i, line in enumerate(body.split("\n")):
+                out[at + i] = " ; ".join(x for x in (out[at + i], " ".join(line.split())) if x)
+    return out
+
+
+def annotation_changes(old: str, new: str, ext: str) -> tuple:
+    """(removed, added): the annotations that differ. The code line before and after a group of annotations is an anchor:
+    the clauses between two anchors are compared, so a clause that moves to another function is a change. A marker that
+    gofmt writes as `// @` is not, and a change of the code is not."""
+    import collections
+    import difflib
+
+    def view(text: str) -> tuple:
+        """The anchors, and the annotations before each anchor (and after the last one)."""
+        anchors: list = []
+        groups: list = [[]]
+        before, after = "", False
+        for raw, code in zip(text.split("\n"), annotation_lines(text, ext)):
+            if code:
+                if before:
+                    anchors.append(before)
+                    groups.append([])
+                groups[-1].append(code)
+                before, after = "", True
+            elif re.search(r"\w", raw):
+                if after:
+                    anchors.append(raw.strip())
+                    groups.append([])
+                before, after = "" if after else raw.strip(), False
+        return anchors, groups
+    (a, a_groups), (b, b_groups) = view(old), view(new)
+    removed, added = [], []
+    i = k = 0
+    for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        for n in range(m.size or 1):  # the last block has the size 0: the rest of the two files
+            end_a, end_b = (m.a + n + 1, m.b + n + 1) if m.size else (len(a_groups), len(b_groups))
+            was = collections.Counter(c for g in a_groups[i:end_a] for c in g)
+            now = collections.Counter(c for g in b_groups[k:end_b] for c in g)
+            removed += (was - now).elements()
+            added += (now - was).elements()
+            i, k = end_a, end_b
+    if ext == ".ts" and not any(re.match(r"verify\b", c) for g in a_groups for c in g):
+        # With one `verify` in a file, LemmaScript reads only the functions that have it.
+        clauses = [g for g in b_groups if any(re.match(r"(requires|ensures)\b", c) for c in g)]
+        verified = [g for g in b_groups if any(re.match(r"verify\b", c) for c in g)]
+        if any(a_groups) and verified and any(g not in verified for g in clauses):
+            added.append("skip: with the first `verify`, a function with a contract is not in the proof")
+    return removed, added
+
+
 def spec_globs(cfg: dict) -> List[str]:
     return [str(g) for g in (cfg.get("specs") or []) if isinstance(g, str)]
 
@@ -2044,6 +2128,36 @@ def spec_globs(cfg: dict) -> List[str]:
 def is_spec_path(path: str, globs: List[str]) -> bool:
     import fnmatch
     return any(fnmatch.fnmatchcase(path, g) for g in globs)
+
+
+def _count_spec_line(c: Dict[str, object], sign: str, text: str, ext: str) -> None:
+    code = code_part(text, ext)
+    if ext in PROOF_BYPASS and PROOF_BYPASS[ext].search(code):
+        c["bypass"] = int(c["bypass"]) + (1 if sign == "+" else -1)
+        if sign == "+" and not c["first"]:
+            c["first"] = clean(text.strip(), 80)
+    if sign == "+" and VACUOUS_REQUIRES.search(code):  # `requires false`: each implementation verifies
+        c["bypass"] = int(c["bypass"]) + 1
+        c["first"] = c["first"] or clean(text.strip(), 80)
+    elif ext in CONTRACT_RE and CONTRACT_RE[ext].search(code):
+        if sign == "-":
+            c["contract"] = int(c["contract"]) + 1
+        elif re.match(r"\s*(requires|preserves)\b", code):
+            c["requires"] = int(c["requires"]) + 1
+
+
+def _count_annotations(c: Dict[str, object], old: str, path: Path) -> None:
+    """The same counts for a TypeScript or Go file. The full text is necessary: in the diff, a line of a `/*@` block has
+    no marker."""
+    try:
+        new = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    ext = proof_ext(path.name)
+    removed, added = annotation_changes(old, new, ext)
+    for sign, lines in (("-", removed), ("+", added)):
+        for line in lines:
+            _count_spec_line(c, sign, line, ext)
 
 
 def _spec_diff_counts(ref: str, globs: List[str], added_files: set) -> Dict[str, Dict[str, object]]:
@@ -2058,29 +2172,28 @@ def _spec_diff_counts(ref: str, globs: List[str], added_files: set) -> Dict[str,
         if line.startswith(("--- ", "@@")) or not cur or line[:1] not in ("+", "-"):
             continue
         text, sign = line[1:], line[0]
-        ext = os.path.splitext(cur)[1].lower()
+        ext = proof_ext(cur)
         c = counts.setdefault(cur, {"frozen": 0, "bypass": 0, "contract": 0, "requires": 0, "first": ""})
         if text.strip() and cur not in added_files and is_spec_path(cur, globs):
             c["frozen"] = int(c["frozen"]) + 1
-        code = code_part(text, ext)
-        if ext in PROOF_BYPASS and PROOF_BYPASS[ext].search(code):
-            c["bypass"] = int(c["bypass"]) + (1 if sign == "+" else -1)
-            if sign == "+" and not c["first"]:
-                c["first"] = clean(text.strip(), 80)
-        if sign == "+" and VACUOUS_REQUIRES.match(code):  # `requires false`: each implementation verifies
-            c["bypass"] = int(c["bypass"]) + 1
-            c["first"] = c["first"] or clean(text.strip(), 80)
-        elif ext in CONTRACT_RE and CONTRACT_RE[ext].search(code):
-            if sign == "-":
-                c["contract"] = int(c["contract"]) + 1
-            elif re.match(r"\s*requires\b", code):
-                c["requires"] = int(c["requires"]) + 1
+        if ext not in ANNOTATED:
+            _count_spec_line(c, sign, text, ext)
+    top = Path(git("rev-parse", "--show-cdup") or ".")
+    for path, c in counts.items():
+        if proof_ext(path) in ANNOTATED:
+            _count_annotations(c, git("show", f"{ref}:{path}"), top / path)
     return counts
 
 
 def _count_new_file_escapes(path: str, counts: Dict[str, Dict[str, object]]) -> None:
-    ext = os.path.splitext(path)[1].lower()
+    ext = proof_ext(path)
     if ext not in PROOF_BYPASS:
+        return
+    if ext in ANNOTATED:
+        c: Dict[str, object] = {"frozen": 0, "bypass": 0, "contract": 0, "requires": 0, "first": ""}
+        _count_annotations(c, "", Path(path))
+        if c["bypass"]:
+            counts[path] = dict(c, requires=0)  # as for the other languages: only the escapes of a new file count
         return
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
@@ -2095,7 +2208,7 @@ def spec_change_items(ref: str, cfg: dict) -> List[tuple]:
     """(kind, path, text) for each change to the specifications since `ref`. Kinds:
     `spec-deleted` and `spec-changed`: a file of `"specs"` in gate.json is frozen, so a line added there counts too
     (an added `requires false` or `axiom` can empty a specification); a spec file that the change adds is new work.
-    `contract`: a `requires`/`ensures` clause removed or replaced in a Dafny or Verus file.
+    `contract`: a `requires`/`ensures` clause removed or replaced in a Dafny, Verus, LemmaScript or Gobra file.
     `bypass`: an escape that makes the verifier accept what it did not prove (`assume`, `sorry`, `axiom`, ...), more
     of them added than removed. `requires-added`: a new precondition, reported only: it can make a contract weaker,
     and new code has new preconditions too."""
