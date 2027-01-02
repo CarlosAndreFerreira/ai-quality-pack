@@ -651,10 +651,143 @@ class TestProtectionTests(unittest.TestCase):
         for line, ext in (('x := 1; // sorry', ".lean"), ('print("sorry") -- sorry', ".lean"), ("/- sorry -/ rfl", ".lean"),
                           ("assume(x > 0); // assume", ".rs"), ("(* Admitted. *) Qed.", ".v")):
             self.assertEqual(mem.code_part(line, ext), guard.code_part(line, ext), line)
+        for text, ext in ((self.TS, ".ts"), (self.GO, ".go"), ("x := '`' //@ trusted\n/* a */ /*@ pure @*/\n", ".go")):
+            self.assertEqual(mem.annotation_lines(text, ext), guard.annotation_lines(text, ext))
         self.assertNotRegex(mem.code_part("theorem a : True := trivial -- sorry", ".lean"), mem.PROOF_BYPASS[".lean"])
         self.assertIsNone(mem.PROOF_BYPASS[".rs"].search(mem.code_part("kani::assume(x > 0);", ".rs")))
         self.assertIsNotNone(mem.PROOF_BYPASS[".rs"].search("#[verifier::external_body]"))
         self.assertIsNotNone(mem.PROOF_BYPASS[".dfy"].search("method M() decreases * {"))
+
+    # LemmaScript and Gobra: the contract is in comments of ordinary TypeScript and Go files
+    TS = ("export function fee(total: number): number {\n  //@ verify\n  //@ requires total >= 0\n"
+          "  //@ ensures total >= 50 ==> \\result === 0\n  return total >= 50 ? 0 : 5;\n}\n")
+    GO = ("package limiter\n\n// Amounts are capped.\n//@ requires limit >= 0\n//@ ensures res <= limit\n"
+          "func Limit(amount, limit int) (res int) {\n\tif amount > limit {\n\t\treturn limit\n\t}\n\treturn amount\n}\n\n"
+          "/*@\nrequires acc(&c.Value)\nensures acc(&c.Value) && c.Value == old(c.Value) + 1\n@*/\n\n"
+          "func (c *Counter) Inc() {\n\tc.Value++\n}\n")
+    GOBRA = "package limiter\n\nghost\nrequires x >= 0\nensures res >= x\ndecreases\npure func grow(x int) (res int)\n"
+
+    def _annotated_repo(self, t):
+        root = self._spec_repo(t)
+        for name, text in (("fee.ts", self.TS), ("limit.go", self.GO), ("specs.gobra", self.GOBRA)):
+            (root / name).write_text(text, encoding="utf-8")
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-q", "-m", "contracts of LemmaScript and Gobra")
+        return root
+
+    def _annotated_cases(self):
+        """(what, file, new text, the message of the gate or "" when the change is allowed)"""
+        ts, go, gobra = self.TS, self.GO, self.GOBRA
+        escape, contract = "proof escape added in ", "contract clause removed or replaced in "
+        out = [
+            ("ts: a postcondition removed", "fee.ts", ts.replace("  //@ ensures total >= 50 ==> \\result === 0\n", ""), contract),
+            ("ts: a postcondition replaced", "fee.ts", ts.replace("\\result === 0", "\\result >= 0"), contract),
+            ("ts: the function leaves the proof", "fee.ts", ts.replace("  //@ verify\n", ""), contract),
+            ("ts: requires false", "fee.ts", ts.replace("  //@ requires", "  //@ requires false\n  //@ requires"), escape),
+            ("ts: a new module with an escape", "other.mts", "//@ extern\nexport function f(): number { return 1; }\n", escape),
+            ("go: a line clause removed", "limit.go", go.replace("//@ ensures res <= limit\n", ""), contract),
+            ("go: a block clause replaced", "limit.go", go.replace("old(c.Value) + 1", "old(c.Value) + 2"), contract),
+            ("go: a clause moves to another function", "limit.go", go.replace("//@ ensures res <= limit\n", "").replace(
+                "/*@\n", "//@ ensures res <= limit\n/*@\n"), contract),
+            ("go: an escape in a block", "limit.go", go.replace("/*@\n", "/*@\ntrusted\n"), escape),
+            ("go: requires false in a block", "limit.go", go.replace("/*@\n", "/*@\nrequires false\n"), escape),
+            ("go: an escape after code", "limit.go", go.replace("\tc.Value++\n", "\tc.Value++ // @ assume false\n"), escape),
+            ("go: an inline block", "limit.go", go.replace("\tc.Value++\n", "\t/*@ inhale acc(&c.Value) @*/\n\tc.Value++\n"), escape),
+            ("go: unchecked termination", "limit.go", go.replace("//@ ensures", "//@ decreases _\n//@ ensures"), escape),
+            ("go: the block is a plain comment now", "limit.go", go.replace("@*/", "*/"), contract),
+            ("go: requires false after another clause", "limit.go", go.replace("//@ requires limit >= 0", "//@ requires limit >= 0; requires false"), escape),
+            ("gobra: a clause removed", "specs.gobra", gobra.replace("ensures res >= x\n", ""), contract),
+            ("gobra: an axiom", "specs.gobra", gobra + "domain D {\n  axiom { false }\n}\n", escape),
+            ("ts: the body changes", "fee.ts", ts.replace("? 0 : 5", "? 0 : 2 + 3"), ""),
+            ("ts: a new postcondition", "fee.ts", ts.replace("  return", "  //@ ensures \\result <= 5\n  return"), ""),
+            ("ts: ordinary code and comments", "fee.ts", ts + "// assume skip extern\n//@ts-ignore\nassume(true);\nconst requires = false;\n", ""),
+            ("go: the body changes", "limit.go", go.replace("c.Value++", "c.Value += 1"), ""),
+            ("go: gofmt writes the marker in its other form", "limit.go", go.replace("//@ ", "// @ "), ""),
+            ("go: ordinary code and comments", "limit.go", go + (
+                "\n// assume trusted axiom\n/*\nrequires false\n*/\ntype T struct {\n\trequires bool\n\ttrusted bool\n}\n\n"
+                "func assume(x bool) string {\n\treturn \"//@ assume false\" + `\n//@ trusted\n`\n}\n"), ""),
+            ("go: the function gets another name", "limit.go", go.replace("func Limit(", "func Cap("), ""),
+            ("go: a new function with a contract", "limit.go", go.replace("// Amounts", (
+                "//@ ensures res == 0\nfunc Zero() (res int) {\n\treturn 0\n}\n\n// Amounts")), ""),
+            ("go: a block becomes line comments", "limit.go", go.replace("/*@\nrequires", "// @ requires").replace(
+                "\nensures acc", "\n// @ ensures acc").replace("\n@*/\n", "\n"), ""),
+            ("gobra: escapes in a comment", "specs.gobra", gobra + "// assume trusted axiom\n", ""),
+        ]
+        for word in ("assume total > 50", "havoc total", "autohavoc", "skip", "extern"):
+            out.append((f"ts: {word}", "fee.ts", ts.replace("  return", f"  //@ {word}\n  return"), escape))
+        return out
+
+    def test_contracts_of_lemmascript_and_gobra_fail_the_gate(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._annotated_repo(t)
+            self.assertEqual(self._gate(root).returncode, 0)
+            for what, name, text, msg in self._annotated_cases():
+                with self.subTest(what):
+                    (root / name).write_text(text, encoding="utf-8")
+                    r = self._gate(root)
+                    self.assertEqual(r.returncode, 1 if msg else 0, r.stdout)
+                    if msg:
+                        self.assertIn(msg + name, r.stdout.split("gate FAILED")[1])
+                    else:
+                        self.assertNotIn("gate WARNING: contract", r.stdout)
+                self._reset(root)
+            # a new precondition is a warning only, also `preserves`, which is a precondition too
+            for name, text in (("fee.ts", self.TS.replace("  //@ ensures", "  //@ requires total < 1000\n  //@ ensures")),
+                               ("limit.go", self.GO.replace("/*@\n", "/*@\npreserves c != nil\n"))):
+                (root / name).write_text(text, encoding="utf-8")
+                r = self._gate(root)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertIn(f"gate WARNING: 1 precondition(s) added in {name}", r.stdout)
+                self._reset(root)
+
+    def test_the_first_verify_that_takes_other_contracts_out_of_the_proof_is_an_escape(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._annotated_repo(t)
+            one = self.TS.replace("  //@ verify\n", "")
+            two = one + one.replace("fee(", "tax(")
+            first = two.replace("  //@ requires", "  //@ verify\n  //@ requires", 1)
+            both = two.replace("  //@ requires", "  //@ verify\n  //@ requires")
+            (root / "two.ts").write_text(two, encoding="utf-8")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-q", "-m", "two contracts, no verify")
+            self.assertEqual(self._guard(root, "Write", {"file_path": "two.ts", "content": first}).returncode, 2)
+            self.assertEqual(self._guard(root, "Write", {"file_path": "two.ts", "content": both}).returncode, 0)
+            (root / "two.ts").write_text(first, encoding="utf-8")
+            r = self._gate(root)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("proof escape added in two.ts", r.stdout)
+            (root / "two.ts").write_text(both, encoding="utf-8")
+            self.assertEqual(self._gate(root).returncode, 0)
+
+    def test_guard_blocks_an_edit_that_weakens_lemmascript_or_gobra(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self._annotated_repo(t)
+            for what, name, text, msg in self._annotated_cases():
+                with self.subTest(what):
+                    r = self._guard(root, "Write", {"file_path": name, "content": text})
+                    self.assertEqual(r.returncode, 2 if msg else 0, r.stderr)
+            patch = "--- a/{0}\n+++ b/{0}\n@@ -1,1 +1,1 @@\n{1}\n"
+            blocked = [
+                # the edit alone does not show that the lines are in an annotation block: the guard reads the file
+                ("Edit", {"file_path": "limit.go", "old_string": "requires acc(&c.Value)\n", "new_string": "requires acc(&c.Value)\nassume false\n"}),
+                ("Edit", {"file_path": "limit.go", "old_string": "ensures acc(&c.Value) && ", "new_string": "ensures "}),
+                ("Edit", {"file_path": "fee.ts", "old_string": ">= 50 ==>", "new_string": ">= 90 ==>"}),
+                ("MultiEdit", {"file_path": "fee.ts", "edits": [
+                    {"old_string": "? 0 : 5", "new_string": "? 0 : 6"}, {"old_string": "//@ verify", "new_string": "//@ skip"}]}),
+                ("apply_patch", {"command": patch.format("fee.ts", "-  //@ requires total >= 0\n+  //@ requires total >= 10")}),
+                ("apply_patch", {"command": patch.format("limit.go", "-requires acc(&c.Value)\n+requires true")}),
+                ("apply_patch", {"command": patch.format("limit.go", "+// @ trusted")}),
+            ]
+            for tool, args in blocked:
+                self.assertEqual(self._guard(root, tool, args).returncode, 2, (tool, args))
+            allowed = [
+                ("Edit", {"file_path": "limit.go", "old_string": "c.Value++", "new_string": "c.Value += 1"}),
+                ("Edit", {"file_path": "fee.ts", "old_string": "? 0 : 5", "new_string": "? 0 : 2 + 3"}),
+                ("apply_patch", {"command": patch.format("limit.go", "-//@ ensures res <= limit\n+// @ ensures res <= limit")}),
+                ("apply_patch", {"command": patch.format("fee.ts", "-  return total >= 50 ? 0 : 5;\n+  return total < 50 ? 5 : 0;")}),
+            ]
+            for tool, args in allowed:
+                self.assertEqual(self._guard(root, tool, args).returncode, 0, (tool, args))
 
     # ------------------------------------------------------------ 2b. replay of the tests of the base
     def test_gate_replays_the_tests_of_the_base_on_the_new_code(self):

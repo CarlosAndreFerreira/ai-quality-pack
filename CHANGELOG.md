@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **The gate and the guard protect the contracts of LemmaScript and Gobra.** Before, an agent could remove an
+  `//@ ensures` in a TypeScript or Go file, and the pack did not report it. A contract clause removed or replaced, and a
+  new escape (`//@ assume`, `//@ skip`, `//@ extern`, `trusted`, `inhale`, `decreases _` and others), now need a person,
+  as for Dafny and Verus. Only annotations count, so ordinary TypeScript and Go code does not start the check. A new
+  precondition is a warning. The README has the full list.
+
+Limits: a change in a later line of a clause with more than one line, and a Gobra function without a body, are not found,
+and `//@ backend` is not checked. In a patch, the guard does not see an escape that is added in an existing `/*@` block, a
+clause that moves to another function, or a changed end of a block; the gate finds them. Checked by unit
+tests. No verifier runs in the tests, and it is not measured with an agent.
+
 ## 0.11.10 — 2026-12-31
 
 The hooks of one install now start on Windows, Linux and macOS. Run `install.py project . --upgrade` in each project that
